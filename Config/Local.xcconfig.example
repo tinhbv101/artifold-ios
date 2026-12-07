@@ -1,0 +1,2 @@
+// Copy to Local.xcconfig (gitignored) and set your server. "/$()/" keeps "//" from starting a comment.
+ARTIFOLD_BASE_URL = https:/$()/app.example.com

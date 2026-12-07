@@ -1,0 +1,5 @@
+Artifold.xcodeproj/
+build/
+DerivedData/
+Artifold/Info.plist
+Config/Local.xcconfig

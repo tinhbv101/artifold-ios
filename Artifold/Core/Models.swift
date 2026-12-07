@@ -1,0 +1,129 @@
+import Foundation
+
+struct User: Codable, Hashable {
+    let id: Int64
+    let email: String
+    let name: String
+    let avatarUrl: String?
+    let isAdmin: Bool
+}
+
+struct Person: Codable, Hashable {
+    let email: String
+    let name: String
+    var display: String { name.isEmpty ? email : name }
+}
+
+enum Role: String, Codable { case owner, editor, viewer }
+enum Visibility: String, Codable { case `private`, shared, team }
+
+enum PageTab: String, CaseIterable, Identifiable {
+    case mine, shared, team, trash
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .mine: "Mine"
+        case .shared: "Shared"
+        case .team: "Team"
+        case .trash: "Trash"
+        }
+    }
+}
+
+struct Page: Codable, Hashable, Identifiable {
+    let id: String
+    let title: String
+    let version: Int
+    let owner: Person
+    let role: Role
+    let visibility: Visibility
+    let pinned: Bool
+    let deletedAt: Date?
+    let updatedAt: Date
+    let thumbUrl: URL?
+
+    var canEdit: Bool { role != .viewer && deletedAt == nil }
+}
+
+/// `GET /pages/{id}`: the page fields plus the signed frame URL at the top level.
+struct PageDetail: Decodable {
+    let page: Page
+    let frameUrl: URL
+    let refreshAfterMs: Int
+
+    private enum CodingKeys: String, CodingKey { case frameUrl, refreshAfterMs }
+
+    init(from decoder: Decoder) throws {
+        page = try Page(from: decoder)
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        frameUrl = try c.decode(URL.self, forKey: .frameUrl)
+        refreshAfterMs = try c.decode(Int.self, forKey: .refreshAfterMs)
+    }
+}
+
+struct FrameURL: Decodable {
+    let url: URL
+    let refreshAfterMs: Int
+}
+
+struct Version: Decodable, Hashable, Identifiable {
+    let version: Int
+    let createdAt: Date
+    let createdBy: String
+    let frameUrl: URL
+    var id: Int { version }
+}
+
+struct Comment: Decodable, Hashable, Identifiable {
+    let id: Int64
+    let body: String
+    let createdAt: Date
+    let author: Person
+    let canDelete: Bool
+}
+
+struct Share: Codable, Hashable {
+    let email: String
+    let role: String
+}
+
+struct Sharing: Decodable {
+    let shares: [Share]
+    let teamRole: String
+    let publicUrl: URL?
+}
+
+struct APIKey: Decodable, Hashable, Identifiable {
+    let id: Int64
+    let name: String
+    let prefix: String
+    let createdAt: Date
+    let lastUsedAt: Date?
+    let revokedAt: Date?
+}
+
+struct NewKey: Decodable {
+    let key: String
+    let item: APIKey
+}
+
+struct Member: Decodable, Hashable, Identifiable {
+    let email: String
+    let addedAt: Date?
+    var id: String { email }
+}
+
+struct Members: Decodable {
+    let allowed: [Member]
+    let adminEmail: String
+}
+
+struct TokenResponse: Decodable {
+    let token: String
+    let user: User
+}
+
+struct UploadFile {
+    let path: String
+    let data: Data
+}

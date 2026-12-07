@@ -1,0 +1,65 @@
+name: Artifold
+options:
+  bundleIdPrefix: app.artifold
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+targets:
+  Artifold:
+    type: application
+    platform: iOS
+    sources: [Artifold]
+    configFiles:
+      Debug: Config/Local.xcconfig
+      Release: Config/Local.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.artifold
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+    info:
+      path: Artifold/Info.plist
+      properties:
+        CFBundleDisplayName: Artifold
+        ArtifoldBaseURL: $(ARTIFOLD_BASE_URL)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen:
+          UIColorName: ""
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        CFBundleURLTypes:
+          - CFBundleURLName: app.artifold
+            CFBundleURLSchemes: [artifold]
+        ITSAppUsesNonExemptEncryption: false
+  ArtifoldTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [ArtifoldTests]
+    dependencies:
+      - target: Artifold
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.artifold.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Artifold.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Artifold
+        BUNDLE_LOADER: $(TEST_HOST)
+schemes:
+  Artifold:
+    build:
+      targets:
+        Artifold: all
+        ArtifoldTests: [test]
+    test:
+      targets: [ArtifoldTests]

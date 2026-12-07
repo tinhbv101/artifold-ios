@@ -1,0 +1,175 @@
+import XCTest
+@testable import Artifold
+
+@MainActor
+final class APIClientTests: XCTestCase {
+    private var tokens: MemoryTokenStore!
+    private var api: APIClient!
+    private var seen: [URLRequest] = []
+
+    override func setUp() {
+        tokens = MemoryTokenStore(token: "tok")
+        api = APIClient(baseURL: URL(string: "https://example.test")!, tokens: tokens,
+                        session: StubURLProtocol.session())
+        seen = []
+    }
+
+    override func tearDown() { StubURLProtocol.handler = nil }
+
+    private func stub(_ status: Int, _ json: String) {
+        StubURLProtocol.handler = { [unowned self] req in
+            seen.append(req)
+            return (status, Data(json.utf8))
+        }
+    }
+
+    func testPagesDecodesFieldsAndSendsBearerAndQuery() async throws {
+        stub(200, """
+        {"pages":[{"id":"p1","title":"Q4 plan","version":3,"owner":{"email":"a@x.io","name":"An"},
+         "role":"owner","visibility":"team","pinned":true,"deleted_at":null,
+         "updated_at":"2026-12-07T08:30:00Z","thumb_url":"https://c.test/t/abc/index.html"},
+         {"id":"p2","title":"Old","version":1,"owner":{"email":"b@x.io","name":""},
+         "role":"viewer","visibility":"shared","pinned":false,"deleted_at":"2026-12-06T01:02:03.123456Z",
+         "updated_at":"2026-12-06T01:02:03.5Z","thumb_url":null}]}
+        """)
+        let pages = try await api.pages(tab: .shared, query: "q 4")
+        XCTAssertEqual(pages.count, 2)
+        XCTAssertEqual(pages[0].title, "Q4 plan")
+        XCTAssertEqual(pages[0].role, .owner)
+        XCTAssertEqual(pages[0].visibility, .team)
+        XCTAssertTrue(pages[0].pinned)
+        XCTAssertEqual(pages[0].thumbUrl?.host, "c.test")
+        XCTAssertEqual(pages[0].updatedAt, ISO8601DateFormatter().date(from: "2026-12-07T08:30:00Z"))
+        XCTAssertNotNil(pages[1].deletedAt, "fractional seconds must decode")
+        XCTAssertNil(pages[1].thumbUrl)
+
+        let req = try XCTUnwrap(seen.first)
+        XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "Bearer tok")
+        XCTAssertNil(req.value(forHTTPHeaderField: "Cookie"))
+        let items = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)!.queryItems!
+        XCTAssertEqual(req.url!.path, "/api/v1/pages")
+        XCTAssertEqual(items, [URLQueryItem(name: "tab", value: "shared"), URLQueryItem(name: "q", value: "q 4")])
+    }
+
+    func testPageDetailDecodesFlattenedFrameURL() async throws {
+        stub(200, """
+        {"id":"p1","title":"T","version":2,"owner":{"email":"a@x.io","name":"An"},"role":"editor",
+         "visibility":"private","pinned":false,"deleted_at":null,"updated_at":"2026-12-07T08:30:00Z",
+         "thumb_url":null,"frame_url":"https://c.test/t/zz/index.html","refresh_after_ms":600000}
+        """)
+        let d = try await api.page(id: "p1")
+        XCTAssertEqual(d.page.role, .editor)
+        XCTAssertEqual(d.frameUrl.absoluteString, "https://c.test/t/zz/index.html")
+        XCTAssertEqual(d.refreshAfterMs, 600000)
+    }
+
+    func testTokenExchangeSendsSnakeCaseBodyAndDecodesUser() async throws {
+        stub(200, #"{"token":"sess-1","user":{"id":7,"email":"a@x.io","name":"An","avatar_url":"","is_admin":true}}"#)
+        let out = try await api.exchange(code: "c1", verifier: "v1")
+        XCTAssertEqual(out.token, "sess-1")
+        XCTAssertEqual(out.user.id, 7)
+        XCTAssertTrue(out.user.isAdmin)
+
+        let req = try XCTUnwrap(seen.first)
+        XCTAssertEqual(req.httpMethod, "POST")
+        XCTAssertEqual(req.url!.path, "/api/v1/auth/token")
+        let body = try JSONSerialization.jsonObject(with: StubURLProtocol.body(of: req)) as! [String: String]
+        XCTAssertEqual(body, ["code": "c1", "code_verifier": "v1"])
+    }
+
+    func testErrorBodyMessageIsSurfaced() async {
+        stub(403, #"{"error":"not allowed"}"#)
+        do {
+            _ = try await api.me()
+            XCTFail("expected error")
+        } catch {
+            XCTAssertEqual(error as? APIError, .server(status: 403, message: "not allowed"))
+            XCTAssertEqual(tokens.token, "tok", "only 401 clears the token")
+        }
+    }
+
+    func testUnauthorizedClearsTokenAndNotifies() async {
+        stub(401, #"{"error":"unauthorized"}"#)
+        var notified = false
+        api.onUnauthorized = { notified = true }
+        do {
+            _ = try await api.me()
+            XCTFail("expected error")
+        } catch {
+            XCTAssertEqual(error as? APIError, .unauthorized)
+        }
+        XCTAssertNil(tokens.token)
+        XCTAssertTrue(notified)
+    }
+
+    func testNoContentAndCommentsDecode() async throws {
+        stub(204, "")
+        try await api.setPinned(id: "p1", true)
+        XCTAssertEqual(seen.last?.httpMethod, "PUT")
+        XCTAssertEqual(seen.last?.url?.path, "/api/v1/pages/p1/pin")
+
+        stub(200, """
+        {"comments":[{"id":5,"body":"Nice","created_at":"2026-12-07T08:30:00Z",
+         "author":{"email":"a@x.io","name":"An"},"can_delete":true}]}
+        """)
+        let c = try await api.comments(id: "p1")
+        XCTAssertEqual(c.first?.id, 5)
+        XCTAssertEqual(c.first?.author.name, "An")
+        XCTAssertTrue(c.first!.canDelete)
+    }
+
+    func testSharingDecodesNullPublicURL() async throws {
+        stub(200, #"{"shares":[{"email":"b@x.io","role":"editor"}],"team_role":"viewer","public_url":null}"#)
+        let s = try await api.sharing(id: "p1")
+        XCTAssertEqual(s.shares, [Share(email: "b@x.io", role: "editor")])
+        XCTAssertEqual(s.teamRole, "viewer")
+        XCTAssertNil(s.publicUrl)
+    }
+
+    func testUploadKeepsRelativePathsInMultipart() async throws {
+        stub(200, """
+        {"id":"p9","title":"Site","version":1,"owner":{"email":"a@x.io","name":"An"},"role":"owner",
+         "visibility":"private","pinned":false,"deleted_at":null,"updated_at":"2026-12-07T08:30:00Z","thumb_url":null}
+        """)
+        let page = try await api.createPage(title: "Site", files: [
+            UploadFile(path: "index.html", data: Data("<h1>hi</h1>".utf8)),
+            UploadFile(path: "css/site.css", data: Data("h1{}".utf8)),
+        ])
+        XCTAssertEqual(page.id, "p9")
+        let req = try XCTUnwrap(seen.first)
+        XCTAssertTrue(req.value(forHTTPHeaderField: "Content-Type")!.hasPrefix("multipart/form-data; boundary="))
+        let body = String(decoding: StubURLProtocol.body(of: req), as: UTF8.self)
+        XCTAssertTrue(body.contains(#"name="title""#))
+        XCTAssertTrue(body.contains(#"name="files"; filename="css/site.css""#))
+        XCTAssertTrue(body.contains("h1{}"))
+    }
+
+    func testKeysAndWhitelistDecode() async throws {
+        stub(200, #"{"keys":[{"id":3,"name":"Laptop","prefix":"ak_7f","created_at":"2026-11-02T08:00:00Z","last_used_at":null,"revoked_at":"2026-12-01T00:00:00Z"}]}"#)
+        let keys = try await api.keys()
+        XCTAssertEqual(keys.first?.id, 3)
+        XCTAssertNotNil(keys.first?.revokedAt)
+
+        stub(200, #"{"allowed":[{"email":"a@x.io","added_at":"2026-10-01T00:00:00Z"}],"admin_email":"a@x.io"}"#)
+        let m = try await api.members()
+        XCTAssertEqual(m.allowed.map(\.email), ["a@x.io"])
+        XCTAssertEqual(m.adminEmail, "a@x.io")
+    }
+
+    func testStale401DoesNotClearANewerToken() async {
+        StubURLProtocol.handler = { [unowned self] req in
+            tokens.token = "new"  // user signed in again while the old request was in flight
+            return (401, Data())
+        }
+        _ = try? await api.me()
+        XCTAssertEqual(tokens.token, "new")
+    }
+
+    func testEmailPathSegmentIsEncoded() async throws {
+        stub(204, "")
+        try await api.unshare(id: "p1", email: "a/../b?c@x.io")
+        let url = try XCTUnwrap(seen.first?.url)
+        XCTAssertEqual(url.path(percentEncoded: true), "/api/v1/pages/p1/shares/a%2F..%2Fb%3Fc@x.io")
+        XCTAssertNil(url.query)
+    }
+}
