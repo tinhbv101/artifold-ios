@@ -1,7 +1,7 @@
 # Artifold for iOS
 
-SwiftUI app (iOS 18+, bundle ID `app.artifold`) for the `/api/v1` contract in
-`docs/superpowers/specs/2026-12-07-mobile-apps-design.md`. No third-party dependencies.
+SwiftUI app (iOS 18+, bundle ID `app.artifold`) for the `/api/v1` contract of the
+[Artifold server](https://github.com/tinhbv101/artifold) (see the [mobile design](https://github.com/tinhbv101/artifold/blob/main/docs/superpowers/specs/2026-12-07-mobile-apps-design.md)). No third-party dependencies.
 
 ## Build and test
 
@@ -10,7 +10,7 @@ The Xcode project is generated from `project.yml` and not checked in. The server
 
 ```bash
 brew install xcodegen
-cd mobile/ios && cp Config/Local.xcconfig.example Config/Local.xcconfig
+cp Config/Local.xcconfig.example Config/Local.xcconfig
 xcodegen generate
 xcodebuild test -project Artifold.xcodeproj -scheme Artifold -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
 ```
