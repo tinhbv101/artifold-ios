@@ -153,6 +153,9 @@ extension APIClient {
         try await get(Page.self, "PATCH", "/pages/\(seg(id))", json: ["title": title])
     }
 
+    /// Built from the id, not `export_url`, so the bearer token only ever goes to `baseURL`.
+    func exportSheet(id: String) async throws -> Data { try await send("GET", "/pages/\(seg(id))/export.xlsx") }
+
     func trash(id: String) async throws { _ = try await send("DELETE", "/pages/\(seg(id))") }
     func restore(id: String) async throws -> Page { try await get(Page.self, "POST", "/pages/\(seg(id))/restore") }
     func setPinned(id: String, _ on: Bool) async throws { _ = try await send(on ? "PUT" : "DELETE", "/pages/\(seg(id))/pin") }

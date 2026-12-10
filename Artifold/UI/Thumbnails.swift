@@ -115,11 +115,22 @@ struct Thumbnail: View {
                 if let image {
                     Image(uiImage: image).resizable().scaledToFill()
                 } else if page.thumbUrl == nil {
-                    Image(systemName: page.deletedAt == nil ? "doc.richtext" : "trash")
+                    Image(systemName: page.deletedAt != nil ? "trash" : page.kindIcon)
                         .font(.title).foregroundStyle(.muted)
                 }
             }
             .clipped()
             .task(id: "\(page.id)@\(page.version)") { image = await ThumbnailRenderer.shared.image(for: page) }
+    }
+}
+
+extension Page {
+    var kindIcon: String {
+        switch kind {
+        case "board": "scribble.variable"
+        case "sheet": "tablecells"
+        case "design": "paintbrush.pointed"
+        default: "doc.richtext"
+        }
     }
 }

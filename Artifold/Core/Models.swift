@@ -41,8 +41,28 @@ struct Page: Codable, Hashable, Identifiable {
     let deletedAt: Date?
     let updatedAt: Date
     let thumbUrl: URL?
+    /// .xlsx download, sheets only.
+    let exportUrl: URL?
+    /// Live kind: "board", "sheet" or "design"; absent for a plain page.
+    let kind: String?
 
     var canEdit: Bool { role != .viewer && deletedAt == nil }
+
+    var kindLabel: String? {
+        switch kind {
+        case "board": "Whiteboard"
+        case "sheet": "Sheet"
+        case "design": "Design"
+        default: nil
+        }
+    }
+}
+
+/// Title-based file name for a sheet export; the title may hold path characters.
+func exportFilename(title: String) -> String {
+    let name = title.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    return (name.isEmpty ? "Sheet" : name) + ".xlsx"
 }
 
 /// `GET /pages/{id}`: the page fields plus the signed frame URL at the top level.

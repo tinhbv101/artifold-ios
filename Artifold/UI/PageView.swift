@@ -7,6 +7,7 @@ struct PageView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var page: Page?
     @State private var frameURL: URL?
     @State private var loadedAt = Date()
@@ -15,13 +16,18 @@ struct PageView: View {
     @State private var sheet: Sheet?
     @State private var renaming = false
     @State private var newTitle = ""
+    @State private var exportTask: Task<Void, Never>?
+
+    /// Phone landscape: the page gets the whole screen, without app bars.
+    private var compact: Bool { verticalSizeClass == .compact }
 
     enum Sheet: String, Identifiable { case share, comments, versions, upload; var id: String { rawValue } }
 
     var body: some View {
         Group {
             if let frameURL {
-                ContentWebView(url: frameURL).ignoresSafeArea(edges: .bottom)
+                // In portrait the content ends above the bottom toolbar, so page-fixed bars stay visible.
+                ContentWebView(url: frameURL).ignoresSafeArea(edges: compact ? .all : [])
             } else if let error {
                 ContentUnavailableView("Can't open this page", systemImage: "exclamationmark.triangle", description: Text(error))
             } else {
@@ -33,7 +39,10 @@ struct PageView: View {
         .navigationTitle(page?.title ?? "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { if let page { toolbar(page) } }
+        .toolbar(compact ? .hidden : .automatic, for: .navigationBar, .bottomBar)
+        .statusBarHidden(compact)
         .task { await load() }
+        .onDisappear { exportTask?.cancel() }
         .onChange(of: scenePhase) { _, phase in
             // Like the web: swap in a fresh signed URL when coming back after it may have expired.
             if phase == .active, frameURL != nil, Date().timeIntervalSince(loadedAt) > refreshAfter {
@@ -69,9 +78,12 @@ struct PageView: View {
                 Button { sheet = .share } label: { Image(systemName: "person.badge.plus") }
                     .accessibilityLabel("Share")
                 Spacer()
-                Button { sheet = .comments } label: { Image(systemName: "text.bubble") }
-                    .accessibilityLabel("Comments")
-                Spacer()
+                // Design pages have their own pinned comments.
+                if page.kind != "design" {
+                    Button { sheet = .comments } label: { Image(systemName: "text.bubble") }
+                        .accessibilityLabel("Comments")
+                    Spacer()
+                }
             }
             Button { sheet = .versions } label: { Image(systemName: "clock.arrow.circlepath") }
                 .accessibilityLabel("Versions")
@@ -81,6 +93,9 @@ struct PageView: View {
         }
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
+                if page.exportUrl != nil {
+                    Button("Export .xlsx", systemImage: "tablecells") { exportSheet(page) }
+                }
                 if page.canEdit {
                     Button("Rename", systemImage: "pencil") { newTitle = page.title; renaming = true }
                     Button("New version", systemImage: "square.and.arrow.up") { sheet = .upload }
@@ -98,6 +113,21 @@ struct PageView: View {
                 }
             } label: { Image(systemName: "ellipsis.circle") }
                 .accessibilityLabel("More")
+        }
+    }
+
+    private func exportSheet(_ page: Page) {
+        guard exportTask == nil else { return }
+        exportTask = Task {
+            defer { exportTask = nil }
+            do {
+                let data = try await model.api.exportSheet(id: id)
+                // The reader left the page while it downloaded.
+                guard !Task.isCancelled else { return }
+                try FileSharing.share(data: data, named: exportFilename(title: page.title))
+            } catch {
+                if !Task.isCancelled { FileSharing.showError(error.localizedDescription, title: "Couldn't export") }
+            }
         }
     }
 

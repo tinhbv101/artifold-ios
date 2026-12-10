@@ -10,23 +10,29 @@ enum MockServer {
 
     private static let me = #"{"id":1,"email":"linh@example.com","name":"Linh Tran","avatar_url":"","is_admin":true}"#
 
-    private struct Fixture { let id, title, owner, ownerName, role, visibility, updated: String; let version: Int; let pinned: Bool; let tab: String }
+    private struct Fixture { let id, title, owner, ownerName, role, visibility, updated: String; let version: Int; let pinned: Bool; let tab: String; var kind: String? = nil }
     nonisolated(unsafe) private static var pages: [Fixture] = [
         .init(id: "p-roadmap", title: "Q1 roadmap", owner: "linh@example.com", ownerName: "Linh Tran", role: "owner", visibility: "team", updated: "2026-12-07T08:30:00Z", version: 4, pinned: true, tab: "mine"),
         .init(id: "p-metrics", title: "Weekly metrics", owner: "linh@example.com", ownerName: "Linh Tran", role: "owner", visibility: "shared", updated: "2026-12-06T16:05:12.5Z", version: 7, pinned: false, tab: "mine"),
         .init(id: "p-onboard", title: "Onboarding guide", owner: "linh@example.com", ownerName: "Linh Tran", role: "owner", visibility: "private", updated: "2026-12-04T10:00:00Z", version: 2, pinned: false, tab: "mine"),
         .init(id: "p-retro", title: "Sprint 48 retro", owner: "minh@example.com", ownerName: "Minh Pham", role: "editor", visibility: "shared", updated: "2026-12-05T09:12:00Z", version: 3, pinned: false, tab: "shared"),
         .init(id: "p-design", title: "Paper design tokens", owner: "an@example.com", ownerName: "An Vo", role: "viewer", visibility: "team", updated: "2026-12-03T14:40:00Z", version: 5, pinned: false, tab: "team"),
+        .init(id: "p-board", title: "Launch brainstorm", owner: "linh@example.com", ownerName: "Linh Tran", role: "owner", visibility: "team", updated: "2026-12-07T07:00:00Z", version: 1, pinned: false, tab: "mine", kind: "board"),
+        .init(id: "p-sheet", title: "Budget 2027", owner: "linh@example.com", ownerName: "Linh Tran", role: "owner", visibility: "shared", updated: "2026-12-06T11:00:00Z", version: 1, pinned: false, tab: "mine", kind: "sheet"),
+        .init(id: "p-mockups", title: "App mockups", owner: "linh@example.com", ownerName: "Linh Tran", role: "owner", visibility: "private", updated: "2026-12-05T15:00:00Z", version: 1, pinned: false, tab: "mine", kind: "design"),
         .init(id: "p-old", title: "Old launch checklist", owner: "linh@example.com", ownerName: "Linh Tran", role: "owner", visibility: "private", updated: "2026-11-20T08:00:00Z", version: 1, pinned: false, tab: "trash"),
     ]
 
     private static func pageJSON(_ p: Fixture) -> String {
         let trashed = p.tab == "trash"
-        let thumb = trashed ? "null" : "\"\(contentScheme)://content/\(p.id)/index.html\""
+        // Like the server: live pages have no thumbnail, and only sheets export.
+        let thumb = trashed || p.kind != nil ? "null" : "\"\(contentScheme)://content/\(p.id)/index.html\""
+        let export = p.kind == "sheet" && !trashed ? "\"\(baseURL)/api/v1/pages/\(p.id)/export.xlsx\"" : "null"
+        let kind = p.kind.map { #","kind":"\#($0)""# } ?? ""
         return """
         {"id":"\(p.id)","title":"\(p.title)","version":\(p.version),"owner":{"email":"\(p.owner)","name":"\(p.ownerName)"},\
         "role":"\(p.role)","visibility":"\(p.visibility)","pinned":\(p.pinned),\
-        "deleted_at":\(trashed ? "\"2026-12-01T00:00:00Z\"" : "null"),"updated_at":"\(p.updated)","thumb_url":\(thumb)}
+        "deleted_at":\(trashed ? "\"2026-12-01T00:00:00Z\"" : "null"),"updated_at":"\(p.updated)","thumb_url":\(thumb),"export_url":\(export)\(kind)}
         """
     }
 
@@ -69,13 +75,14 @@ enum MockServer {
         case ("GET", ""): return ok(detailJSON(p))
         case ("GET", "frame-url"): return ok(#"{"url":"\#(contentScheme)://content/\#(p.id)/index.html","refresh_after_ms":600000}"#)
         case (_, "pin"):
-            pages[i] = Fixture(id: p.id, title: p.title, owner: p.owner, ownerName: p.ownerName, role: p.role, visibility: p.visibility, updated: p.updated, version: p.version, pinned: method == "PUT", tab: p.tab)
+            pages[i] = Fixture(id: p.id, title: p.title, owner: p.owner, ownerName: p.ownerName, role: p.role, visibility: p.visibility, updated: p.updated, version: p.version, pinned: method == "PUT", tab: p.tab, kind: p.kind)
             return none
         case ("GET", "versions"):
             let vs = (1...p.version).reversed().map { v in
                 #"{"version":\#(v),"created_at":"2026-12-0\#(min(v, 7))T08:00:00Z","created_by":"\#(p.owner)","frame_url":"\#(contentScheme)://content/\#(p.id)/index.html?v=\#(v)"}"#
             }
             return ok(#"{"versions":[\#(vs.joined(separator: ","))]}"#)
+        case ("GET", "export.xlsx"): return ok("mock xlsx bytes")
         case ("GET", "comments"):
             return ok(#"""
             {"comments":[{"id":1,"body":"Can we move the API work to week 2?","created_at":"2026-12-06T09:00:00Z","author":{"email":"minh@example.com","name":"Minh Pham"},"can_delete":true},

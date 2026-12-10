@@ -132,6 +132,17 @@ struct PageCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Thumbnail(page: page)
+                .overlay(alignment: .topLeading) {
+                    if let kind = page.kindLabel {
+                        Text(kind)
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(.card, in: Capsule())
+                            .foregroundStyle(.ink)
+                            .padding(6)
+                    }
+                }
                 .overlay(alignment: .topTrailing) {
                     if page.pinned {
                         Image(systemName: "pin.fill")

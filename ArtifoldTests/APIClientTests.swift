@@ -165,6 +165,22 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual(tokens.token, "new")
     }
 
+    func testExportSheetSendsBearerAndSurfacesBusyMessage() async throws {
+        stub(200, "PK-bytes")
+        let data = try await api.exportSheet(id: "s1")
+        XCTAssertEqual(data, Data("PK-bytes".utf8))
+        XCTAssertEqual(seen.last?.url?.path, "/api/v1/pages/s1/export.xlsx")
+        XCTAssertEqual(seen.last?.value(forHTTPHeaderField: "Authorization"), "Bearer tok")
+
+        stub(503, #"{"error":"export busy, try again shortly"}"#)
+        do {
+            _ = try await api.exportSheet(id: "s1")
+            XCTFail("expected error")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "export busy, try again shortly")
+        }
+    }
+
     func testEmailPathSegmentIsEncoded() async throws {
         stub(204, "")
         try await api.unshare(id: "p1", email: "a/../b?c@x.io")
