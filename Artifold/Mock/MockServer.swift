@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import UIKit
 import WebKit
 
 /// In-memory `/api/v1` for running the app without a backend (`-ArtifoldMock YES`).
@@ -26,7 +27,7 @@ enum MockServer {
     private static func pageJSON(_ p: Fixture) -> String {
         let trashed = p.tab == "trash"
         // Like the server: live pages have no thumbnail, and only sheets export.
-        let thumb = trashed || p.kind != nil ? "null" : "\"\(contentScheme)://content/\(p.id)/index.html\""
+        let thumb = trashed || p.kind != nil ? "null" : "\"\(baseURL)/thumbs/\(p.id).jpg?sig=mock\""
         let export = p.kind == "sheet" && !trashed ? "\"\(baseURL)/api/v1/pages/\(p.id)/export.xlsx\"" : "null"
         let kind = p.kind.map { #","kind":"\#($0)""# } ?? ""
         return """
@@ -57,6 +58,7 @@ enum MockServer {
         case ("POST", "keys"): return ok(#"{"key":"ak_mock_shown_once_9c1e","item":{"id":4,"name":"Phone","prefix":"ak_9c1e","created_at":"2026-12-07T09:00:00Z","last_used_at":null}}"#)
         case ("GET", "admin"): return ok(#"{"admin_email":"linh@example.com","allowed":[{"email":"linh@example.com","added_at":"2026-10-01T00:00:00Z"},{"email":"minh@example.com","added_at":"2026-10-02T00:00:00Z"},{"email":"an@example.com","added_at":"2026-10-03T00:00:00Z"}]}"#)
         case (_, "keys"), (_, "admin"): return none
+        case ("GET", "thumbs"): return (200, thumbnail(for: parts.dropFirst().first.map { String($0.dropLast(4)) } ?? ""))
         case (_, "pages"): break
         default: return (404, Data(#"{"error":"not found"}"#.utf8))
         }
@@ -100,7 +102,20 @@ enum MockServer {
         }
     }
 
-    /// Sample page content for the mock frame and thumbnail URLs.
+    /// Server-style 480x360 JPEG in the page's hue.
+    static func thumbnail(for id: String) -> Data {
+        let hue = CGFloat(id.utf8.reduce(7) { ($0 &* 31 &+ Int($1)) & 0xffff } % 360) / 360
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: 480, height: 360), format: format).jpegData(withCompressionQuality: 0.8) { ctx in
+            UIColor(red: 1, green: 0.99, blue: 0.976, alpha: 1).setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 480, height: 360))
+            UIColor(hue: hue, saturation: 0.3, brightness: 0.93, alpha: 1).setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 480, height: 110))
+            UIColor(red: 0.725, green: 0.306, blue: 0.157, alpha: 1).setFill()
+            for i in 0..<5 { ctx.fill(CGRect(x: 30, y: 150 + i * 40, width: 120 + (i * 37 + Int(hue * 360)) % 280, height: 10)) }
+        }
+    }
+
+    /// Sample page content for the mock frame URLs.
     static func html(for id: String) -> String {
         let title = pages.first { $0.id == id }?.title ?? "Page"
         let hue = id.utf8.reduce(7) { ($0 &* 31 &+ Int($1)) & 0xffff } % 360

@@ -1,11 +1,12 @@
+import ImageIO
 import SwiftUI
-import WebKit
 
 /// Page snapshots keyed by `id@version`, in memory and in Caches.
 final class ThumbnailCache {
     static let shared = ThumbnailCache()
     private let memory = NSCache<NSString, UIImage>()
-    private let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("thumbs")
+    // New folder so snapshots cached by the old WebView renderer are never shown.
+    private let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("server-thumbs")
 
     init() { try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
 
@@ -30,82 +31,94 @@ final class ThumbnailCache {
     }
 }
 
-/// Renders thumbnails one at a time in a single hidden web view, so a list never holds live web views.
-@MainActor
-final class ThumbnailRenderer: NSObject, WKNavigationDelegate, WKUIDelegate {
-    static let shared = ThumbnailRenderer()
-    private var inflight: [String: Task<UIImage?, Never>] = [:]
-    private var last: Task<UIImage?, Never>?
-    private var webView: WKWebView?
-    private var origin: URL?
+/// Downloads server-rendered JPEGs. The URL is already signed, so no bearer, cookie or cache is involved.
+final class ThumbnailLoader: Sendable {
+    static let maxBytes = 2 * 1024 * 1024
+    static let maxPixel: CGFloat = 480
+    #if DEBUG
+    static let shared = ThumbnailLoader(session: MockServer.enabled ? StubURLProtocol.session() : makeSession())
+    #else
+    static let shared = ThumbnailLoader(session: makeSession())
+    #endif
 
-    func image(for page: Page) async -> UIImage? {
-        let key = "\(page.id)@\(page.version)"
-        if let img = ThumbnailCache.shared.get(key) { return img }
-        guard let url = page.thumbUrl else { return nil }
-        if let t = inflight[key] { return await t.value }
-        let prev = last
-        let task = Task { () -> UIImage? in
-            _ = await prev?.value
-            let img = await render(url)
-            if let img { ThumbnailCache.shared.set(img, for: key) }
-            return img
-        }
-        inflight[key] = task
-        last = task
-        defer { inflight[key] = nil }
-        return await task.value
+    private let session: URLSession
+    private let gate = Gate(4)
+
+    init(session: URLSession) { self.session = session }
+
+    static func makeSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.httpCookieStorage = nil
+        config.urlCache = nil
+        config.urlCredentialStorage = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = 15
+        return URLSession(configuration: config)
     }
 
-    private func render(_ url: URL) async -> UIImage? {
-        guard let wv = attachedWebView() else { return nil }
-        origin = url
-        wv.load(URLRequest(url: url))
-        // Wait for load (up to 15 s), then give scripts a moment to paint.
-        for _ in 0..<150 {
-            try? await Task.sleep(for: .milliseconds(100))
-            if !wv.isLoading { break }
-        }
-        try? await Task.sleep(for: .milliseconds(700))
-        let cfg = WKSnapshotConfiguration()
-        cfg.snapshotWidth = 480
-        let img = try? await wv.takeSnapshot(configuration: cfg)
-        wv.load(URLRequest(url: URL(string: "about:blank")!))
+    /// Cached image for `key`, else a download; failures return nil and are not cached.
+    func image(for key: String, at url: URL?) async -> UIImage? {
+        if let img = ThumbnailCache.shared.get(key) { return img }
+        guard let url, let img = await image(at: url) else { return nil }
+        ThumbnailCache.shared.set(img, for: key)
         return img
     }
 
-    /// WebKit only paints views in a window, so the renderer sits off-screen in the key window.
-    private func attachedWebView() -> WKWebView? {
-        if let webView, webView.window != nil { return webView }
-        guard let window = UIApplication.shared.connectedScenes
-            .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return nil }
-        let wv = webView ?? WKWebView(frame: CGRect(x: -2000, y: 0, width: 800, height: 600), configuration: WebConfig.make())
-        wv.navigationDelegate = self
-        wv.uiDelegate = self
-        wv.isUserInteractionEnabled = false
-        wv.scrollView.contentInsetAdjustmentBehavior = .never
-        wv.accessibilityElementsHidden = true
-        window.addSubview(wv)
-        webView = wv
-        return wv
+    func image(at url: URL) async -> UIImage? {
+        await gate.acquire()
+        defer { Task { await gate.release() } }
+        guard !Task.isCancelled, let data = try? await download(url) else { return nil }
+        return Self.decode(data)
     }
 
-    /// The hidden renderer never leaves the thumbnail's origin and never opens anything.
-    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-                 decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
-        guard let target = action.request.url else { return decisionHandler(.cancel) }
-        let ok = action.targetFrame?.isMainFrame == false || target.absoluteString == "about:blank"
-            || origin.map { WebConfig.sameOrigin($0, target) } == true
-        decisionHandler(ok ? .allow : .cancel)
+    private func download(_ url: URL) async throws -> Data? {
+        var req = URLRequest(url: url)
+        req.httpShouldHandleCookies = false
+        let (bytes, resp) = try await session.bytes(for: req)
+        guard (resp as? HTTPURLResponse)?.statusCode == 200, resp.expectedContentLength <= Self.maxBytes else { return nil }
+        var data = Data()
+        for try await b in bytes {
+            data.append(b)
+            if data.count > Self.maxBytes { return nil }
+        }
+        return data
     }
 
-    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
-                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { nil }
+    /// Downsampled decode, so a huge or very tall image can't blow up memory.
+    static func decode(_ data: Data) -> UIImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceShouldCacheImmediately: true,
+                  kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+              ] as CFDictionary) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+}
+
+/// Counting semaphore that caps concurrent downloads.
+private actor Gate {
+    private var free: Int
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    init(_ n: Int) { free = n }
+
+    func acquire() async {
+        if free > 0 { free -= 1; return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func release() {
+        if waiters.isEmpty { free += 1 } else { waiters.removeFirst().resume() }
+    }
 }
 
 struct Thumbnail: View {
     let page: Page
     @State private var image: UIImage?
+    @State private var loaded = false
 
     var body: some View {
         Rectangle()
@@ -114,13 +127,16 @@ struct Thumbnail: View {
             .overlay {
                 if let image {
                     Image(uiImage: image).resizable().scaledToFill()
-                } else if page.thumbUrl == nil {
+                } else if page.thumbUrl == nil || loaded {
                     Image(systemName: page.deletedAt != nil ? "trash" : page.kindIcon)
                         .font(.title).foregroundStyle(.muted)
                 }
             }
             .clipped()
-            .task(id: "\(page.id)@\(page.version)") { image = await ThumbnailRenderer.shared.image(for: page) }
+            .task(id: "\(page.id)@\(page.version)") {
+                image = await ThumbnailLoader.shared.image(for: "\(page.id)@\(page.version)", at: page.thumbUrl)
+                loaded = !Task.isCancelled
+            }
     }
 }
 
