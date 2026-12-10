@@ -1,7 +1,7 @@
 import ImageIO
 import SwiftUI
 
-/// Page snapshots keyed by `id@version`, in memory and in Caches.
+/// Page snapshots keyed by `id@version@rev`, in memory and in Caches.
 final class ThumbnailCache {
     static let shared = ThumbnailCache()
     private let memory = NSCache<NSString, UIImage>()
@@ -127,20 +127,25 @@ struct Thumbnail: View {
             .overlay {
                 if let image {
                     Image(uiImage: image).resizable().scaledToFill()
-                } else if page.thumbUrl == nil || loaded {
-                    Image(systemName: page.deletedAt != nil ? "trash" : page.kindIcon)
-                        .font(.title).foregroundStyle(.muted)
+                } else if let icon = page.thumbIcon(loaded: loaded) {
+                    Image(systemName: icon).font(.title).foregroundStyle(.muted)
                 }
             }
             .clipped()
-            .task(id: "\(page.id)@\(page.version)") {
-                image = await ThumbnailLoader.shared.image(for: "\(page.id)@\(page.version)", at: page.thumbUrl)
+            .task(id: page.thumbKey) {
+                image = await ThumbnailLoader.shared.image(for: page.thumbKey, at: page.thumbUrl)
                 loaded = !Task.isCancelled
             }
     }
 }
 
 extension Page {
+    /// Placeholder symbol once there is no image to wait for; nil while a thumbnail is still loading.
+    func thumbIcon(loaded: Bool) -> String? {
+        guard thumbUrl == nil || loaded else { return nil }
+        return deletedAt != nil ? "trash" : kindIcon
+    }
+
     var kindIcon: String {
         switch kind {
         case "board": "scribble.variable"

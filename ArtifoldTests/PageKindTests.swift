@@ -36,6 +36,31 @@ final class PageKindTests: XCTestCase {
         XCTAssertNil(try page(#","kind":"something-new""#).kindLabel)
     }
 
+    func testThumbRevKeysTheCache() throws {
+        let p = try page(#","kind":"board","thumb_rev":1765360000"#)
+        XCTAssertEqual(p.thumbRev, 1765360000)
+        XCTAssertEqual(p.thumbKey, "p1@1@1765360000")
+    }
+
+    func testMissingThumbRevIsZero() throws {
+        let p = try page()
+        XCTAssertNil(p.thumbRev)
+        XCTAssertEqual(p.thumbKey, "p1@1@0")
+    }
+
+    func testLivePageWithThumbWaitsForImage() throws {
+        let json = base.replacingOccurrences(of: #""thumb_url":null"#, with: #""thumb_url":"https://content.test/t/p1/_thumb.jpg""#)
+        let p = try APIClient.decoder.decode(Page.self, from: Data((json + #","kind":"board"}"#).utf8))
+        XCTAssertNotNil(p.thumbUrl)
+        XCTAssertNil(p.thumbIcon(loaded: false))
+        XCTAssertEqual(p.thumbIcon(loaded: true), "scribble.variable")
+    }
+
+    func testLivePageWithoutThumbShowsKindIcon() throws {
+        XCTAssertEqual(try page(#","kind":"sheet""#).thumbIcon(loaded: false), "tablecells")
+        XCTAssertEqual(try page().thumbIcon(loaded: false), "doc.richtext")
+    }
+
     func testExportFilename() {
         XCTAssertEqual(exportFilename(title: "Q4 plan"), "Q4 plan.xlsx")
         XCTAssertEqual(exportFilename(title: "a/b:c"), "a-b-c.xlsx")

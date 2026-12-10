@@ -45,6 +45,10 @@ struct Page: Codable, Hashable, Identifiable {
     let exportUrl: URL?
     /// Live kind: "board", "sheet" or "design"; absent for a plain page.
     let kind: String?
+    /// Unix seconds of the thumbnail file; changes on every re-render, absent from older servers.
+    let thumbRev: Int64?
+
+    var thumbKey: String { "\(id)@\(version)@\(thumbRev ?? 0)" }
 
     var canEdit: Bool { role != .viewer && deletedAt == nil }
 
