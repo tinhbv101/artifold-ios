@@ -3,10 +3,12 @@ import Foundation
 enum APIError: Error, Equatable, LocalizedError {
     case unauthorized
     case server(status: Int, message: String)
+    case tooLarge
 
     var errorDescription: String? {
         switch self {
         case .unauthorized: "Your session has ended. Please sign in again."
+        case .tooLarge: "The file is larger than 50 MB."
         case let .server(_, message): message
         }
     }
@@ -38,12 +40,19 @@ final class APIClient {
         self.baseURL = baseURL
         self.tokens = tokens
         self.redirects = RedirectGuard(base: baseURL)
-        self.session = session ?? {
-            let config = URLSessionConfiguration.ephemeral
-            config.httpShouldSetCookies = false
-            config.httpCookieAcceptPolicy = .never
-            return URLSession(configuration: config)
-        }()
+        self.session = session ?? Self.makeSession()
+    }
+
+    /// A render can take 30 s before the first byte.
+    static let exportTimeout: TimeInterval = 90
+
+    nonisolated static func makeSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        // Requests set their own timeout; this only keeps the session from capping exports below it.
+        config.timeoutIntervalForRequest = exportTimeout
+        return URLSession(configuration: config)
     }
 
     static let decoder: JSONDecoder = {
@@ -71,12 +80,19 @@ final class APIClient {
 
     func send(_ method: String, _ path: String, query: [URLQueryItem] = [],
               json: Encodable? = nil, multipart: Multipart? = nil) async throws -> Data {
+        try await fetch(method, path, query: query, json: json, multipart: multipart).0
+    }
+
+    func fetch(_ method: String, _ path: String, query: [URLQueryItem] = [], json: Encodable? = nil,
+               multipart: Multipart? = nil, timeout: TimeInterval = 60,
+               maxBytes: Int64? = nil) async throws -> (Data, HTTPURLResponse?) {
         var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
         // `path` is already percent-encoded: user values go through `seg`.
         comps.percentEncodedPath = comps.percentEncodedPath.trimmingSuffix("/") + "/api/v1" + path
         if !query.isEmpty { comps.queryItems = query }
         var req = URLRequest(url: comps.url!)
         req.httpMethod = method
+        req.timeoutInterval = timeout
         req.httpShouldHandleCookies = false
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         let used = tokens.token
@@ -89,8 +105,9 @@ final class APIClient {
             req.setValue(multipart.contentType, forHTTPHeaderField: "Content-Type")
         }
 
-        let (data, resp) = try await session.data(for: req, delegate: redirects)
-        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        let (data, resp) = if let maxBytes { try await read(req, max: maxBytes) } else { try await session.data(for: req, delegate: redirects) }
+        let http = resp as? HTTPURLResponse
+        let status = http?.statusCode ?? 0
         if status == 401 {
             // A late 401 for an old token must not end a session started since.
             guard tokens.token == used else { throw APIError.unauthorized }
@@ -102,7 +119,19 @@ final class APIClient {
             let msg = (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
             throw APIError.server(status: status, message: msg ?? HTTPURLResponse.localizedString(forStatusCode: status))
         }
-        return data
+        return (data, http)
+    }
+
+    /// Streams the body and stops once it passes `max`, so an oversized file is never held in memory.
+    private func read(_ req: URLRequest, max: Int64) async throws -> (Data, URLResponse) {
+        let (bytes, resp) = try await session.bytes(for: req, delegate: redirects)
+        guard resp.expectedContentLength <= max else { bytes.task.cancel(); throw APIError.tooLarge }
+        var data = Data()
+        for try await b in bytes {
+            data.append(b)
+            if data.count > max { bytes.task.cancel(); throw APIError.tooLarge }
+        }
+        return (data, resp)
     }
 
     func get<T: Decodable>(_ type: T.Type, _ path: String, query: [URLQueryItem] = []) async throws -> T {
@@ -168,7 +197,13 @@ extension APIClient {
     }
 
     /// Built from the id, not `export_url`, so the bearer token only ever goes to `baseURL`.
-    func exportSheet(id: String) async throws -> Data { try await send("GET", "/pages/\(seg(id))/export.xlsx") }
+    func export(id: String, format: String, maxBytes: Int64 = WebConfig.maxDownloadBytes) async throws -> ExportFile {
+        guard ["xlsx", "pdf", "png"].contains(format) else { throw APIError.server(status: 0, message: "Unsupported export format.") }
+        let (data, resp) = try await fetch("GET", "/pages/\(seg(id))/export.\(format)", timeout: Self.exportTimeout, maxBytes: maxBytes)
+        let name = dispositionFilename(resp?.value(forHTTPHeaderField: "Content-Disposition"))
+        // Files and Mail type a file by its extension.
+        return ExportFile(name: name.map { ($0 as NSString).pathExtension.lowercased() == format ? $0 : $0 + "." + format }, data: data)
+    }
 
     func trash(id: String) async throws { _ = try await send("DELETE", "/pages/\(seg(id))") }
     func restore(id: String) async throws -> Page { try await get(Page.self, "POST", "/pages/\(seg(id))/restore") }

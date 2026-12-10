@@ -14,7 +14,7 @@ final class APIClientTests: XCTestCase {
         seen = []
     }
 
-    override func tearDown() { StubURLProtocol.handler = nil }
+    override func tearDown() { StubURLProtocol.handler = nil; StubURLProtocol.headers = [:] }
 
     private func stub(_ status: Int, _ json: String) {
         StubURLProtocol.handler = { [unowned self] req in
@@ -167,18 +167,104 @@ final class APIClientTests: XCTestCase {
 
     func testExportSheetSendsBearerAndSurfacesBusyMessage() async throws {
         stub(200, "PK-bytes")
-        let data = try await api.exportSheet(id: "s1")
-        XCTAssertEqual(data, Data("PK-bytes".utf8))
+        let file = try await api.export(id: "s1", format: "xlsx")
+        XCTAssertEqual(file.data, Data("PK-bytes".utf8))
+        XCTAssertNil(file.name, "no Content-Disposition")
         XCTAssertEqual(seen.last?.url?.path, "/api/v1/pages/s1/export.xlsx")
         XCTAssertEqual(seen.last?.value(forHTTPHeaderField: "Authorization"), "Bearer tok")
 
         stub(503, #"{"error":"export busy, try again shortly"}"#)
         do {
-            _ = try await api.exportSheet(id: "s1")
+            _ = try await api.export(id: "s1", format: "xlsx")
             XCTFail("expected error")
         } catch {
             XCTAssertEqual(error.localizedDescription, "export busy, try again shortly")
         }
+    }
+
+    func testExportPdfUsesRouteBearerLongTimeoutAndServerName() async throws {
+        stub(200, "%PDF-bytes")
+        StubURLProtocol.headers = ["Content-Disposition": #"attachment; filename="Ke hoach.pdf"; filename*=UTF-8''K%E1%BA%BF%20ho%E1%BA%A1ch.pdf"#]
+        let file = try await api.export(id: "p1", format: "pdf")
+        XCTAssertEqual(file.data, Data("%PDF-bytes".utf8))
+        XCTAssertEqual(file.name, "Kế hoạch.pdf")
+        let req = try XCTUnwrap(seen.last)
+        XCTAssertEqual(req.url?.path, "/api/v1/pages/p1/export.pdf")
+        XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "Bearer tok")
+        XCTAssertEqual(req.timeoutInterval, APIClient.exportTimeout, "a render can take 30 s")
+    }
+
+    func testExportPngFallsBackToASCIIName() async throws {
+        stub(200, "png-bytes")
+        StubURLProtocol.headers = ["Content-Disposition": #"attachment; filename="plan.png""#]
+        let file = try await api.export(id: "p1", format: "png")
+        XCTAssertEqual(file.name, "plan.png")
+        XCTAssertEqual(seen.last?.url?.path, "/api/v1/pages/p1/export.png")
+    }
+
+    func testExportShowsServerMessageAndRefusesUnknownFormat() async {
+        stub(409, #"{"error":"Đang xuất một file khác"}"#)
+        do {
+            _ = try await api.export(id: "p1", format: "pdf")
+            XCTFail("expected error")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Đang xuất một file khác")
+        }
+        seen = []
+        do {
+            _ = try await api.export(id: "p1", format: "html")
+            XCTFail("expected error")
+        } catch {
+            XCTAssertTrue(seen.isEmpty, "no request for an unknown format")
+        }
+    }
+
+    func testExportRefusesFilesOver50MBByContentLength() async {
+        stub(200, "tiny")
+        StubURLProtocol.headers = ["Content-Length": String(50 * 1024 * 1024 + 1)]
+        do {
+            _ = try await api.export(id: "p1", format: "pdf")
+            XCTFail("expected error")
+        } catch {
+            XCTAssertEqual(error as? APIError, .tooLarge)
+            XCTAssertEqual(error.localizedDescription, "The file is larger than 50 MB.")
+        }
+    }
+
+    func testExportStopsReadingOnceOverTheCap() async {
+        stub(200, String(repeating: "x", count: 11))
+        do {
+            _ = try await api.export(id: "p1", format: "png", maxBytes: 10)
+            XCTFail("expected error")
+        } catch {
+            XCTAssertEqual(error as? APIError, .tooLarge)
+        }
+        stub(200, String(repeating: "x", count: 10))
+        let file = try? await api.export(id: "p1", format: "png", maxBytes: 10)
+        XCTAssertEqual(file?.data.count, 10)
+    }
+
+    func testExportForcesTheRequestedExtension() async throws {
+        stub(200, "bytes")
+        for (header, want) in [(#"attachment; filename="plan""#, "plan.pdf"), (#"attachment; filename="x.bin""#, "x.bin.pdf"),
+                               (#"attachment; filename="Q4.PDF""#, "Q4.PDF")] {
+            StubURLProtocol.headers = ["Content-Disposition": header]
+            let file = try await api.export(id: "p1", format: "pdf")
+            XCTAssertEqual(file.name, want, header)
+        }
+    }
+
+    // The session limit must not cut the export's 90 s below the request's own.
+    func testDefaultSessionAllowsTheExportTimeout() {
+        XCTAssertGreaterThanOrEqual(APIClient.makeSession().configuration.timeoutIntervalForRequest, APIClient.exportTimeout)
+        XCTAssertGreaterThanOrEqual(APIClient.exportTimeout, 45)
+    }
+
+    func testDispositionFilename() {
+        XCTAssertNil(dispositionFilename(nil))
+        XCTAssertNil(dispositionFilename("attachment"))
+        XCTAssertEqual(dispositionFilename(#"attachment; filename=a.pdf"#), "a.pdf")
+        XCTAssertEqual(dispositionFilename(#"attachment; FILENAME*=utf-8''b%20c.png; filename="x.png""#), "b c.png")
     }
 
     func testEmailPathSegmentIsEncoded() async throws {

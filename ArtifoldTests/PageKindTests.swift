@@ -26,6 +26,12 @@ final class PageKindTests: XCTestCase {
         XCTAssertEqual(p.kindLabel, "Sheet")
     }
 
+    func testExportsDecodeOrDefaultToEmpty() throws {
+        XCTAssertEqual(try page().exportFormats, [], "absent on older servers")
+        XCTAssertEqual(try page(#","exports":null"#).exportFormats, [])
+        XCTAssertEqual(try page(#","exports":["pdf","png","docx"]"#).exportFormats, ["pdf", "png"])
+    }
+
     func testNullExportURLDecodes() throws {
         XCTAssertNil(try page(#","kind":"design","export_url":null"#).exportUrl)
     }
@@ -65,6 +71,8 @@ final class PageKindTests: XCTestCase {
         XCTAssertEqual(exportFilename(title: "Q4 plan"), "Q4 plan.xlsx")
         XCTAssertEqual(exportFilename(title: "a/b:c"), "a-b-c.xlsx")
         XCTAssertEqual(exportFilename(title: "  "), "Sheet.xlsx")
+        XCTAssertEqual(exportFilename(title: "a/b", ext: "pdf"), "a-b.pdf")
+        XCTAssertEqual(exportFilename(title: "  ", ext: "png"), "Page.png")
     }
 
     // A live page keeps its stream on a live token; reloading would drop unsaved input.

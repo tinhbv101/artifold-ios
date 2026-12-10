@@ -94,7 +94,13 @@ struct PageView: View {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 if page.exportUrl != nil {
-                    Button("Export .xlsx", systemImage: "tablecells") { exportSheet(page) }
+                    Button("Export .xlsx", systemImage: "tablecells") { export(page, "xlsx") }.disabled(exportTask != nil)
+                }
+                ForEach(page.exportFormats, id: \.self) { f in
+                    Button(f == "pdf" ? "Export PDF" : "Export PNG", systemImage: f == "pdf" ? "doc.richtext" : "photo") {
+                        export(page, f)
+                    }
+                    .disabled(exportTask != nil)
                 }
                 if page.canEdit {
                     Button("Rename", systemImage: "pencil") { newTitle = page.title; renaming = true }
@@ -111,20 +117,23 @@ struct PageView: View {
                         }
                     }
                 }
-            } label: { Image(systemName: "ellipsis.circle") }
+            } label: {
+                // A render can take up to 30 s; show it is still working.
+                if exportTask != nil { ProgressView() } else { Image(systemName: "ellipsis.circle") }
+            }
                 .accessibilityLabel("More")
         }
     }
 
-    private func exportSheet(_ page: Page) {
+    private func export(_ page: Page, _ format: String) {
         guard exportTask == nil else { return }
         exportTask = Task {
             defer { exportTask = nil }
             do {
-                let data = try await model.api.exportSheet(id: id)
+                let file = try await model.api.export(id: id, format: format)
                 // The reader left the page while it downloaded.
                 guard !Task.isCancelled else { return }
-                try FileSharing.share(data: data, named: exportFilename(title: page.title))
+                try FileSharing.share(data: file.data, named: file.name ?? exportFilename(title: page.title, ext: format))
             } catch {
                 if !Task.isCancelled { FileSharing.showError(error.localizedDescription, title: "Couldn't export") }
             }

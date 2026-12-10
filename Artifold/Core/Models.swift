@@ -47,6 +47,11 @@ struct Page: Codable, Hashable, Identifiable {
     let kind: String?
     /// Unix seconds of the thumbnail file; changes on every re-render, absent from older servers.
     let thumbRev: Int64?
+    /// Formats `export.{pdf|png}` serves; absent from older servers, empty when exports are off.
+    let exports: [String]?
+
+    /// Known formats only, so an unknown one never gets a menu item.
+    var exportFormats: [String] { (exports ?? []).filter { ["pdf", "png"].contains($0) } }
 
     var thumbKey: String { "\(id)@\(version)@\(thumbRev ?? 0)" }
 
@@ -62,11 +67,34 @@ struct Page: Codable, Hashable, Identifiable {
     }
 }
 
-/// Title-based file name for a sheet export; the title may hold path characters.
-func exportFilename(title: String) -> String {
+/// Title-based file name for an export; the title may hold path characters.
+func exportFilename(title: String, ext: String = "xlsx") -> String {
     let name = title.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
         .trimmingCharacters(in: .whitespacesAndNewlines)
-    return (name.isEmpty ? "Sheet" : name) + ".xlsx"
+    return (name.isEmpty ? (ext == "xlsx" ? "Sheet" : "Page") : name) + "." + ext
+}
+
+/// File name from Content-Disposition: RFC 5987 `filename*` first, then the ASCII `filename`.
+func dispositionFilename(_ header: String?) -> String? {
+    var plain: String?
+    for part in (header ?? "").split(separator: ";") {
+        let kv = part.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard kv.count == 2 else { continue }
+        let value = kv[1].trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+        switch kv[0].lowercased() {
+        case "filename*":
+            if let r = value.range(of: "''"), let name = value[r.upperBound...].removingPercentEncoding, !name.isEmpty { return name }
+        case "filename" where !value.isEmpty: plain = value
+        default: break
+        }
+    }
+    return plain
+}
+
+/// A downloaded export; `name` is the server's, when it sent one.
+struct ExportFile {
+    let name: String?
+    let data: Data
 }
 
 /// `GET /pages/{id}`: the page fields plus the signed frame URL at the top level.

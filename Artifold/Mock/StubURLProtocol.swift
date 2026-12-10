@@ -4,6 +4,8 @@ import Foundation
 /// Answers every request from `handler`; shared by the unit tests and the app's mock mode.
 final class StubURLProtocol: URLProtocol {
     nonisolated(unsafe) static var handler: ((URLRequest) -> (Int, Data))?
+    /// Extra response headers, e.g. Content-Disposition.
+    nonisolated(unsafe) static var headers: [String: String] = [:]
 
     static func session() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
@@ -38,7 +40,7 @@ final class StubURLProtocol: URLProtocol {
         }
         let (status, data) = handler(request)
         let resp = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
-                                   headerFields: ["Content-Type": "application/json"])!
+                                   headerFields: ["Content-Type": "application/json"].merging(Self.headers) { $1 })!
         client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)

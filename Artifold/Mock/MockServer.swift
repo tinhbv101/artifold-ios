@@ -30,10 +30,12 @@ enum MockServer {
         let thumb = trashed || p.kind != nil ? "null" : "\"\(baseURL)/thumbs/\(p.id).jpg?sig=mock\""
         let export = p.kind == "sheet" && !trashed ? "\"\(baseURL)/api/v1/pages/\(p.id)/export.xlsx\"" : "null"
         let kind = p.kind.map { #","kind":"\#($0)""# } ?? ""
+        // Like the server: plain pages export PDF and PNG, boards and sheets PNG, designs PDF.
+        let exports = trashed ? "" : p.kind == nil ? #""pdf","png""# : p.kind == "design" ? #""pdf""# : #""png""#
         return """
         {"id":"\(p.id)","title":"\(p.title)","version":\(p.version),"owner":{"email":"\(p.owner)","name":"\(p.ownerName)"},\
         "role":"\(p.role)","visibility":"\(p.visibility)","pinned":\(p.pinned),\
-        "deleted_at":\(trashed ? "\"2026-12-01T00:00:00Z\"" : "null"),"updated_at":"\(p.updated)","thumb_url":\(thumb),"export_url":\(export)\(kind)}
+        "deleted_at":\(trashed ? "\"2026-12-01T00:00:00Z\"" : "null"),"updated_at":"\(p.updated)","thumb_url":\(thumb),"export_url":\(export),"exports":[\(exports)]\(kind)}
         """
     }
 
@@ -84,7 +86,7 @@ enum MockServer {
                 #"{"version":\#(v),"created_at":"2026-12-0\#(min(v, 7))T08:00:00Z","created_by":"\#(p.owner)","frame_url":"\#(contentScheme)://content/\#(p.id)/index.html?v=\#(v)"}"#
             }
             return ok(#"{"versions":[\#(vs.joined(separator: ","))]}"#)
-        case ("GET", "export.xlsx"): return ok("mock xlsx bytes")
+        case ("GET", "export.xlsx"), ("GET", "export.pdf"), ("GET", "export.png"): return ok("mock export bytes")
         case ("GET", "comments"):
             return ok(#"""
             {"comments":[{"id":1,"body":"Can we move the API work to week 2?","created_at":"2026-12-06T09:00:00Z","author":{"email":"minh@example.com","name":"Minh Pham"},"can_delete":true},
