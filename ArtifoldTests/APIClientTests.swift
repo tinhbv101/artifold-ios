@@ -188,4 +188,23 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual(url.path(percentEncoded: true), "/api/v1/pages/p1/shares/a%2F..%2Fb%3Fc@x.io")
         XCTAssertNil(url.query)
     }
+
+    // A redirect off the API origin must not carry the bearer token.
+    func testRedirectGuardFollowsOnlySameOrigin() async {
+        let guard_ = RedirectGuard(base: URL(string: "https://example.test")!)
+        let task = URLSession.shared.dataTask(with: URL(string: "https://example.test/api/v1/me")!)
+        let moved = HTTPURLResponse(url: URL(string: "https://example.test/api/v1/me")!, statusCode: 302,
+                                    httpVersion: nil, headerFields: nil)!
+        func follow(_ s: String) async -> URLRequest? {
+            var r = URLRequest(url: URL(string: s)!)
+            r.setValue("Bearer tok", forHTTPHeaderField: "Authorization")
+            return await guard_.urlSession(.shared, task: task, willPerformHTTPRedirection: moved, newRequest: r)
+        }
+        let same = await follow("https://example.test/api/v1/other")
+        XCTAssertEqual(same?.value(forHTTPHeaderField: "Authorization"), "Bearer tok")
+        for other in ["https://evil.test/x", "http://example.test/x", "https://example.test:8443/x"] {
+            let got = await follow(other)
+            XCTAssertNil(got, other)
+        }
+    }
 }

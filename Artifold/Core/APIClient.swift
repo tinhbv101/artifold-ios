@@ -12,18 +12,32 @@ enum APIError: Error, Equatable, LocalizedError {
     }
 }
 
+/// Follows only same-origin redirects: URLSession would otherwise carry the bearer token to another host.
+final class RedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
+    let base: URL
+    init(base: URL) { self.base = base }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest) async -> URLRequest? {
+        guard let url = request.url, WebConfig.sameOrigin(base, url) else { return nil }
+        return request
+    }
+}
+
 /// Client for `/api/v1`. Auth is the bearer token only; cookies are never sent.
 @MainActor
 final class APIClient {
     let baseURL: URL
     let tokens: TokenStore
     private let session: URLSession
+    private let redirects: RedirectGuard
     /// Called after any 401 has cleared the stored token.
     var onUnauthorized: () -> Void = {}
 
     init(baseURL: URL, tokens: TokenStore, session: URLSession? = nil) {
         self.baseURL = baseURL
         self.tokens = tokens
+        self.redirects = RedirectGuard(base: baseURL)
         self.session = session ?? {
             let config = URLSessionConfiguration.ephemeral
             config.httpShouldSetCookies = false
@@ -75,7 +89,7 @@ final class APIClient {
             req.setValue(multipart.contentType, forHTTPHeaderField: "Content-Type")
         }
 
-        let (data, resp) = try await session.data(for: req)
+        let (data, resp) = try await session.data(for: req, delegate: redirects)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401 {
             // A late 401 for an old token must not end a session started since.
