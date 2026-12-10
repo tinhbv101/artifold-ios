@@ -44,8 +44,8 @@ struct PageView: View {
         .task { await load() }
         .onDisappear { exportTask?.cancel() }
         .onChange(of: scenePhase) { _, phase in
-            // Like the web: swap in a fresh signed URL when coming back after it may have expired.
-            if phase == .active, frameURL != nil, Date().timeIntervalSince(loadedAt) > refreshAfter {
+            if phase == .active, frameURL != nil,
+               needsFreshFrame(kind: page?.kind, elapsed: Date().timeIntervalSince(loadedAt), refreshAfter: refreshAfter) {
                 Task { await refreshFrame() }
             }
         }

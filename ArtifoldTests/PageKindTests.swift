@@ -41,4 +41,13 @@ final class PageKindTests: XCTestCase {
         XCTAssertEqual(exportFilename(title: "a/b:c"), "a-b-c.xlsx")
         XCTAssertEqual(exportFilename(title: "  "), "Sheet.xlsx")
     }
+
+    // A live page keeps its stream on a live token; reloading would drop unsaved input.
+    func testLivePagesKeepTheirFrameOnResume() {
+        XCTAssertTrue(needsFreshFrame(kind: nil, elapsed: 601, refreshAfter: 600))
+        XCTAssertFalse(needsFreshFrame(kind: nil, elapsed: 599, refreshAfter: 600))
+        for k in ["board", "sheet", "design"] {
+            XCTAssertFalse(needsFreshFrame(kind: k, elapsed: 3600, refreshAfter: 600), k)
+        }
+    }
 }

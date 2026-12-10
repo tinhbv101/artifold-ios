@@ -147,3 +147,8 @@ struct UploadFile {
     let path: String
     let data: Data
 }
+
+/// Like the web: only plain pages swap in a fresh signed URL; live pages keep their stream on a live token.
+func needsFreshFrame(kind: String?, elapsed: TimeInterval, refreshAfter: TimeInterval) -> Bool {
+    kind == nil && elapsed > refreshAfter
+}
