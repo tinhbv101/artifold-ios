@@ -115,6 +115,10 @@ final class AppModel {
         if let route = pushRoute(info) { pendingPage = route }
     }
 
+    func markPageRead(_ pageId: String) {
+        Task { if let left = try? await api.markPageRead(pageId) { unread = left } }
+    }
+
     /// A push arrived in the foreground: only the count changes.
     func refreshUnread() async {
         guard api.tokens.token != nil, let me = try? await api.me() else { return }

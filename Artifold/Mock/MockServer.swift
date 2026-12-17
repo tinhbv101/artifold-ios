@@ -77,6 +77,7 @@ enum MockServer {
             let body = (try? JSONSerialization.jsonObject(with: StubURLProtocol.body(of: req)) as? [String: Any]) ?? [:]
             if body["all"] as? Bool == true { readNotes.formUnion(notes.map(\.id)) }
             readNotes.formUnion(body["ids"] as? [Int] ?? [])
+            if let page = body["page_id"] as? String { readNotes.formUnion(notes.filter { $0.page == page }.map(\.id)) }
             return ok(#"{"unread":\#(unread)}"#)
         case (_, "push"): return none
         case ("GET", "emails"): return ok(#"{"emails":["minh@example.com","an@example.com","quynh@example.com"]}"#)

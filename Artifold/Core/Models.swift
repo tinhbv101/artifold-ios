@@ -223,6 +223,28 @@ struct ActivityFeed: Decodable {
     let unread: Int
 }
 
+struct ActivityPage {
+    var items: [ActivityItem] = []
+    var hasMore = true
+    var before: Int64? { items.last?.id }
+
+    func plus(_ page: [ActivityItem], limit: Int) -> ActivityPage {
+        var seen = Set(items.map(\.id))
+        return ActivityPage(items: items + page.filter { seen.insert($0.id).inserted }, hasMore: page.count >= limit)
+    }
+}
+
+func reloadFeed(want: Int, limit: Int, fetch: (Int64?) async throws -> ActivityFeed) async throws -> (ActivityPage, Int) {
+    var feed = ActivityPage()
+    var unread = 0
+    repeat {
+        let next = try await fetch(feed.before)
+        feed = feed.plus(next.items, limit: limit)
+        unread = next.unread
+    } while feed.hasMore && feed.items.count < want
+    return (feed, unread)
+}
+
 /// `t<thread>` opens that design thread, `c<id>` the page comments; anything else opens the page.
 func refFragment(_ ref: String?) -> String? {
     guard let ref else { return nil }

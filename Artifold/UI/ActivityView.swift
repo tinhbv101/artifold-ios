@@ -4,7 +4,9 @@ import SwiftUI
 struct ActivityView: View {
     let open: (PageRoute) -> Void
     @Environment(AppModel.self) private var model
-    @State private var items: [ActivityItem]?
+    private static let pageSize = 50
+    @State private var feed: ActivityPage?
+    private var items: [ActivityItem]? { feed?.items }
     @State private var error: String?
 
     var body: some View {
@@ -15,6 +17,13 @@ struct ActivityView: View {
             ForEach(items ?? []) { item in
                 Button { tap(item) } label: { Row(item: item) }
                     .listRowBackground(Color.paper)
+            }
+            if let feed, feed.hasMore, error == nil {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .accessibilityLabel("Đang tải thêm")
+                    .listRowBackground(Color.paper)
+                    .task(id: feed.items.count) { await more() }
             }
         }
         .listStyle(.plain)
@@ -35,27 +44,39 @@ struct ActivityView: View {
                     Button("Đánh dấu đã đọc tất cả") {
                         Task {
                             await attempt { model.unread = try await model.api.markAllRead() }
-                            await load()
+                            await reload(want: feed?.items.count ?? Self.pageSize)
                         }
                     }
                 }
             }
         }
         .refreshable { await load() }
-        .task { await load() }
+        .task { await reload(want: feed?.items.count ?? Self.pageSize) }
     }
 
     private func tap(_ item: ActivityItem) {
-        // Not tied to this view, so leaving it does not cancel the request.
-        if !item.read { Task { @MainActor [model] in model.unread = (try? await model.api.markRead(ids: [item.id])) ?? model.unread } }
         open(PageRoute(id: item.pageId, fragment: refFragment(item.ref)))
     }
 
     private func load() async {
+        await reload(want: Self.pageSize)
+    }
+
+    private func reload(want: Int) async {
         await attempt {
-            let feed = try await model.api.notifications()
-            items = feed.items
-            model.unread = feed.unread
+            let api = model.api
+            let (page, unread) = try await reloadFeed(want: want, limit: Self.pageSize) { try await api.notifications(before: $0, limit: Self.pageSize) }
+            feed = page
+            model.unread = unread
+        }
+    }
+
+    private func more() async {
+        guard let shown = feed else { return }
+        await attempt {
+            let next = try await model.api.notifications(before: shown.before, limit: Self.pageSize)
+            if feed?.items.map(\.id) == shown.items.map(\.id) { feed = shown.plus(next.items, limit: Self.pageSize) }
+            model.unread = next.unread
         }
     }
 

@@ -152,6 +152,7 @@ struct PageView: View {
     private func load() async {
         do {
             let d = try await model.api.page(id: id)
+            if page == nil { model.markPageRead(id) }
             // Each fetch signs a new URL; reload only for a new version so pin/rename keep the reader's place.
             if frameURL == nil || d.page.version != page?.version {
                 frameURL = d.frameUrl

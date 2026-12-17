@@ -250,6 +250,7 @@ extension APIClient {
     /// Both return the unread count left.
     func markRead(ids: [Int64]) async throws -> Int { try await readNotes(json: ["ids": ids]) }
     func markAllRead() async throws -> Int { try await readNotes(json: ["all": true]) }
+    func markPageRead(_ pageId: String) async throws -> Int { try await readNotes(json: ["page_id": pageId]) }
     private func readNotes(json: Encodable) async throws -> Int {
         struct R: Decodable { let unread: Int }
         return try await get(R.self, "POST", "/notifications/read", json: json).unread

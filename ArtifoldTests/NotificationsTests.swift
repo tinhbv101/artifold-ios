@@ -74,6 +74,60 @@ final class NotificationsTests: XCTestCase {
         XCTAssertEqual(bodies[1], #"{"all":true}"#)
     }
 
+    func testMarksOnePageRead() async throws {
+        stub([(200, #"{"unread":1}"#)])
+        let left = try await api.markPageRead("p 1")
+        XCTAssertEqual(left, 1)
+        XCTAssertEqual(seen[0].httpMethod, "POST")
+        XCTAssertEqual(seen[0].url?.path, "/api/v1/notifications/read")
+        XCTAssertEqual(bodies[0], #"{"page_id":"p 1"}"#)
+    }
+
+    private func note(_ id: Int64) -> ActivityItem {
+        ActivityItem(id: id, kind: "comment", pageId: "p1", pageTitle: "Plan", actorName: "Ann", ref: "",
+                     createdAt: Date(timeIntervalSince1970: 0), read: false)
+    }
+
+    func testFeedPagesUntilShortPage() {
+        let first = ActivityPage().plus((1...50).reversed().map { note(Int64($0)) }, limit: 50)
+        XCTAssertTrue(first.hasMore)
+        XCTAssertEqual(first.before, 1)
+        let second = first.plus([note(1), note(0)], limit: 50)
+        XCTAssertEqual(second.items.count, 51)
+        XCTAssertFalse(second.hasMore)
+        XCTAssertNil(ActivityPage().before)
+        XCTAssertFalse(ActivityPage().plus([], limit: 50).hasMore)
+    }
+
+    func testReloadFetchesAsManyPagesAsWereShown() async throws {
+        let all = (1...120).reversed().map { note(Int64($0)) }
+        var asked: [Int64?] = []
+        let fetch: (Int64?) async throws -> ActivityFeed = { before in
+            asked.append(before)
+            return ActivityFeed(items: Array(all.filter { before == nil || $0.id < before! }.prefix(50)), unread: 7)
+        }
+        let (two, unread) = try await reloadFeed(want: 100, limit: 50, fetch: fetch)
+        XCTAssertEqual(two.items.count, 100)
+        XCTAssertEqual(unread, 7)
+        XCTAssertEqual(asked, [nil, 71])
+        asked = []
+        let (one, _) = try await reloadFeed(want: 10, limit: 50, fetch: fetch)
+        XCTAssertEqual(one.items.count, 50)
+        XCTAssertEqual(asked, [nil])
+        let (every, _) = try await reloadFeed(want: 500, limit: 50, fetch: fetch)
+        XCTAssertEqual(every.items.count, 120)
+        XCTAssertFalse(every.hasMore)
+    }
+
+    func testMockMarksPageRead() throws {
+        var req = URLRequest(url: MockServer.baseURL.appending(path: "api/v1/notifications/read"))
+        req.httpMethod = "POST"
+        req.httpBody = Data(#"{"page_id":"p-mockups"}"#.utf8)
+        let (status, data) = MockServer.respond(req)
+        XCTAssertEqual(status, 200)
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), #"{"unread":2}"#)
+    }
+
     func testPageListAndMeCarryUnreadAndPush() async throws {
         stub([(200, #"{"pages":[],"unread":4}"#),
               (200, #"{"id":1,"email":"ann@example.com","name":"Ann","avatar_url":"","is_admin":false,"unread":1,"push":["apns"]}"#),
