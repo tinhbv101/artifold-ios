@@ -163,11 +163,12 @@ extension APIClient {
     func logout() async throws { _ = try await send("DELETE", "/auth/session") }
     func me() async throws -> User { try await get(User.self, "/me") }
 
-    func pages(tab: PageTab, query: String = "") async throws -> [Page] {
+    func pages(tab: PageTab, query: String = "") async throws -> [Page] { try await pageList(tab: tab, query: query).pages }
+
+    func pageList(tab: PageTab, query: String = "") async throws -> PageList {
         var q = [URLQueryItem(name: "tab", value: tab.rawValue)]
         if !query.isEmpty { q.append(URLQueryItem(name: "q", value: query)) }
-        struct R: Decodable { let pages: [Page] }
-        return try await get(R.self, "/pages", query: q).pages
+        return try await get(PageList.self, "/pages", query: q)
     }
 
     func page(id: String) async throws -> PageDetail { try await get(PageDetail.self, "/pages/\(seg(id))") }
@@ -238,6 +239,28 @@ extension APIClient {
     func emails(query: String) async throws -> [String] {
         struct R: Decodable { let emails: [String] }
         return try await get(R.self, "/emails", query: [URLQueryItem(name: "q", value: query)]).emails
+    }
+
+    func notifications(before: Int64? = nil, limit: Int = 50) async throws -> ActivityFeed {
+        var q = [URLQueryItem(name: "limit", value: String(limit))]
+        if let before { q.append(URLQueryItem(name: "before", value: String(before))) }
+        return try await get(ActivityFeed.self, "/notifications", query: q)
+    }
+
+    /// Both return the unread count left.
+    func markRead(ids: [Int64]) async throws -> Int { try await readNotes(json: ["ids": ids]) }
+    func markAllRead() async throws -> Int { try await readNotes(json: ["all": true]) }
+    private func readNotes(json: Encodable) async throws -> Int {
+        struct R: Decodable { let unread: Int }
+        return try await get(R.self, "POST", "/notifications/read", json: json).unread
+    }
+
+    func registerPush(platform: String, token: String) async throws {
+        _ = try await send("POST", "/push/devices", json: ["platform": platform, "token": token])
+    }
+
+    func unregisterPush(platform: String, token: String, timeout: TimeInterval = 5) async throws {
+        _ = try await fetch("DELETE", "/push/devices", json: ["platform": platform, "token": token], timeout: timeout)
     }
 
     func keys() async throws -> [APIKey] {

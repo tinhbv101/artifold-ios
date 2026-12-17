@@ -2,6 +2,8 @@ import SwiftUI
 
 struct PageView: View {
     let id: String
+    /// From a notification: `thread=…` goes to the page content, `comments` opens the comments sheet.
+    var fragment: String? = nil
     var onChange: () -> Void = {}
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
@@ -17,6 +19,7 @@ struct PageView: View {
     @State private var renaming = false
     @State private var newTitle = ""
     @State private var exportTask: Task<Void, Never>?
+    @State private var commentsAsked = false
 
     /// Phone landscape: the page gets the whole screen, without app bars.
     private var compact: Bool { verticalSizeClass == .compact }
@@ -27,7 +30,7 @@ struct PageView: View {
         Group {
             if let frameURL {
                 // In portrait the content ends above the bottom toolbar, so page-fixed bars stay visible.
-                ContentWebView(url: frameURL).ignoresSafeArea(edges: compact ? .all : [])
+                ContentWebView(url: withFragment(frameURL, fragment)).ignoresSafeArea(edges: compact ? .all : [])
             } else if let error {
                 ContentUnavailableView("Can't open this page", systemImage: "exclamationmark.triangle", description: Text(error))
             } else {
@@ -156,6 +159,8 @@ struct PageView: View {
                 loadedAt = Date()
             }
             page = d.page
+            // Once, after `page` is set: the sheet body needs it, and returning must not reopen it.
+            if fragment == "comments", !commentsAsked { commentsAsked = true; sheet = .comments }
         } catch {
             self.error = error.localizedDescription
         }

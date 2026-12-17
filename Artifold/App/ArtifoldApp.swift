@@ -1,8 +1,38 @@
 import SwiftUI
+import UserNotifications
+
+/// Owns the model so APNs callbacks and a cold-launch notification tap reach it before any view exists.
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    let model = AppModel()
+
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        if !model.isRunningTests { UNUserNotificationCenter.current().delegate = self }
+        return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        model.pushToken(deviceToken)
+    }
+
+    // No token (e.g. no signing team): push stays off, in-app activity still works.
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {}
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async
+        -> UNNotificationPresentationOptions {
+        Task { await model.refreshUnread() }
+        return [.banner, .list, .sound]
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        model.openFromPush(response.notification.request.content.userInfo)
+    }
+}
 
 @main
 struct ArtifoldApp: App {
-    @State private var model = AppModel()
+    @UIApplicationDelegateAdaptor private var delegate: AppDelegate
+    private var model: AppModel { delegate.model }
 
     init() {
         // Serif (New York) navigation titles, as in the web's Paper look.

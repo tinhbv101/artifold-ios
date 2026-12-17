@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UserNotifications
 import WebKit
 
 enum Theme: String, CaseIterable, Identifiable {
@@ -22,6 +23,13 @@ final class AppModel {
     private(set) var user: User?
     private(set) var started = false
     var startError: String?
+    /// Unread notifications; the app icon badge follows it.
+    var unread = 0 {
+        didSet { if unread != oldValue, !isRunningTests { UNUserNotificationCenter.current().setBadgeCount(unread) } }
+    }
+    /// A page to open once signed in, from a notification tap.
+    var pendingPage: PageRoute?
+    private let push = PushRegistrar(system: NSClassFromString("XCTestCase") == nil ? UIApplication.shared : nil)
     var theme: Theme {
         didSet { UserDefaults.standard.set(theme.rawValue, forKey: "theme") }
     }
@@ -43,7 +51,11 @@ final class AppModel {
         isMock = false
         api = APIClient(baseURL: Self.productionURL, tokens: KeychainTokenStore())
         #endif
-        api.onUnauthorized = { [weak self] in self?.clearLocalData() }
+        api.onUnauthorized = { [weak self] in
+            // The session is gone, so the server row cannot be deleted from here.
+            self?.push.forget()
+            self?.clearLocalData()
+        }
     }
 
     /// From `ARTIFOLD_BASE_URL` in Config/Local.xcconfig, via Info.plist.
@@ -64,8 +76,11 @@ final class AppModel {
     func refreshUser() async {
         guard api.tokens.token != nil else { return }
         do {
-            user = try await api.me()
+            let me = try await api.me()
+            user = me
+            unread = me.unread ?? unread
             startError = nil
+            await setUpPush(me)
         } catch APIError.unauthorized {
             user = nil
         } catch {
@@ -77,9 +92,37 @@ final class AppModel {
         let out = try await api.exchange(code: code, verifier: verifier)
         api.tokens.token = out.token
         user = out.user
+        // The token response has no `push`; `me` does.
+        Task { await refreshUser() }
+    }
+
+    /// Asks once for permission and fetches the APNs token on every launch; the token arrives in `pushToken`.
+    private func setUpPush(_ me: User) async {
+        guard push.wanted(push: me.push), !isMock else { return }
+        let center = UNUserNotificationCenter.current()
+        _ = try? await center.requestAuthorization(options: [.alert, .badge, .sound])
+        guard await center.notificationSettings().authorizationStatus != .denied else { return }
+        UIApplication.shared.registerForRemoteNotifications()
+    }
+
+    func pushToken(_ token: Data) {
+        guard let user else { return }
+        Task { await push.register(api: api, push: user.push, token: PushRegistrar.hex(token)) }
+    }
+
+    /// A tapped notification; the pages screen opens it once signed in.
+    func openFromPush(_ info: [AnyHashable: Any]) {
+        if let route = pushRoute(info) { pendingPage = route }
+    }
+
+    /// A push arrived in the foreground: only the count changes.
+    func refreshUnread() async {
+        guard api.tokens.token != nil, let me = try? await api.me() else { return }
+        unread = me.unread ?? unread
     }
 
     func signOut() async {
+        await push.unregister(api: api)
         try? await api.logout()
         api.tokens.token = nil
         clearLocalData()
@@ -88,6 +131,8 @@ final class AppModel {
     /// Drops what pages left on the device: thumbnails and the web views' storage and cache.
     private func clearLocalData() {
         user = nil
+        unread = 0
+        pendingPage = nil
         ThumbnailCache.shared.clear()
         WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
                                                 modifiedSince: .distantPast) {}

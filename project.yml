@@ -26,6 +26,13 @@ targets:
         ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
+        # Push Notifications capability; Xcode expands APS_ENVIRONMENT inside the entitlements file.
+        CODE_SIGN_ENTITLEMENTS: Config/Artifold.entitlements
+      configs:
+        Debug:
+          APS_ENVIRONMENT: development
+        Release:
+          APS_ENVIRONMENT: production
     info:
       path: Artifold/Info.plist
       properties:

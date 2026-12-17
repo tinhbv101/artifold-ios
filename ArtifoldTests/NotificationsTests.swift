@@ -1,0 +1,257 @@
+import XCTest
+@testable import Artifold
+
+@MainActor
+final class NotificationsTests: XCTestCase {
+    private var api: APIClient!
+    private var seen: [URLRequest] = []
+    private var bodies: [String] = []
+
+    override func setUp() {
+        api = APIClient(baseURL: URL(string: "https://example.test")!, tokens: MemoryTokenStore(token: "tok"),
+                        session: StubURLProtocol.session())
+        seen = []
+        bodies = []
+    }
+
+    override func tearDown() { StubURLProtocol.handler = nil }
+
+    private func stub(_ responses: [(Int, String)]) {
+        var queue = responses
+        StubURLProtocol.handler = { [unowned self] req in
+            seen.append(req)
+            bodies.append(String(decoding: StubURLProtocol.body(of: req), as: UTF8.self))
+            let (status, json) = queue.isEmpty ? (204, "") : queue.removeFirst()
+            return (status, Data(json.utf8))
+        }
+    }
+
+    private func item(_ kind: String, actor: String = "Ann", ref: String = "") -> ActivityItem {
+        ActivityItem(id: 1, kind: kind, pageId: "p1", pageTitle: "Plan", actorName: actor, ref: ref,
+                     createdAt: Date(timeIntervalSince1970: 0), read: false)
+    }
+
+    func testDecodesFeedAndSendsPaging() async throws {
+        stub([(200, """
+        {"items":[{"id":7,"kind":"mention","page_id":"p1","page_title":"Plan","actor_name":"Ann",
+         "ref":"tabc","created_at":"2026-12-11T08:00:00Z","read":false},
+         {"id":6,"kind":"share","page_id":"p2","page_title":"Deck","actor_name":"","ref":"",
+         "created_at":"2026-12-10T08:00:00.5Z","read":true}],"unread":3}
+        """)])
+        let feed = try await api.notifications(before: 9)
+        let q = URLComponents(url: seen[0].url!, resolvingAgainstBaseURL: false)!
+        XCTAssertEqual(q.path, "/api/v1/notifications")
+        XCTAssertEqual(q.queryItems, [URLQueryItem(name: "limit", value: "50"), URLQueryItem(name: "before", value: "9")])
+        XCTAssertEqual(feed.unread, 3)
+        XCTAssertEqual(feed.items.count, 2)
+        let a = feed.items[0]
+        XCTAssertEqual(a.id, 7)
+        XCTAssertEqual(a.kind, "mention")
+        XCTAssertEqual(a.pageId, "p1")
+        XCTAssertEqual(a.pageTitle, "Plan")
+        XCTAssertEqual(a.ref, "tabc")
+        XCTAssertEqual(a.createdAt, ISO8601DateFormatter().date(from: "2026-12-11T08:00:00Z"))
+        XCTAssertFalse(a.read)
+        XCTAssertTrue(feed.items[1].read)
+    }
+
+    func testFirstPageHasNoBefore() async throws {
+        stub([(200, #"{"items":[],"unread":0}"#)])
+        let feed = try await api.notifications()
+        XCTAssertTrue(feed.items.isEmpty)
+        XCTAssertEqual(seen[0].url?.query, "limit=50")
+    }
+
+    func testMarksReadByIdsOrAll() async throws {
+        stub([(200, #"{"unread":2}"#), (200, #"{"unread":0}"#)])
+        let left = try await api.markRead(ids: [4, 5])
+        XCTAssertEqual(left, 2)
+        XCTAssertEqual(seen[0].httpMethod, "POST")
+        XCTAssertEqual(seen[0].url?.path, "/api/v1/notifications/read")
+        XCTAssertEqual(bodies[0], #"{"ids":[4,5]}"#)
+        let none = try await api.markAllRead()
+        XCTAssertEqual(none, 0)
+        XCTAssertEqual(bodies[1], #"{"all":true}"#)
+    }
+
+    func testPageListAndMeCarryUnreadAndPush() async throws {
+        stub([(200, #"{"pages":[],"unread":4}"#),
+              (200, #"{"id":1,"email":"ann@example.com","name":"Ann","avatar_url":"","is_admin":false,"unread":1,"push":["apns"]}"#),
+              (200, #"{"id":1,"email":"ann@example.com","name":"Ann","avatar_url":"","is_admin":false}"#)])
+        let list = try await api.pageList(tab: .mine)
+        XCTAssertEqual(list.unread, 4)
+        let on = try await api.me()
+        XCTAssertEqual(on.push, ["apns"])
+        let older = try await api.me()
+        XCTAssertNil(older.push)
+    }
+
+    func testPushDeviceRequests() async throws {
+        stub([])
+        try await api.registerPush(platform: "apns_sandbox", token: "ab01")
+        XCTAssertEqual(seen[0].httpMethod, "POST")
+        XCTAssertEqual(seen[0].url?.path, "/api/v1/push/devices")
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: Data(bodies[0].utf8)) as? [String: String],
+                       ["platform": "apns_sandbox", "token": "ab01"])
+        try await api.unregisterPush(platform: "apns_sandbox", token: "ab01")
+        XCTAssertEqual(seen[1].httpMethod, "DELETE")
+        XCTAssertEqual(seen[1].url?.path, "/api/v1/push/devices")
+        XCTAssertEqual(seen[1].timeoutInterval, 5)
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: Data(bodies[1].utf8)) as? [String: String],
+                       ["platform": "apns_sandbox", "token": "ab01"])
+    }
+
+    func testVietnameseLinePerKind() {
+        XCTAssertEqual(item("mention").line, "Ann nhắc bạn trong Plan")
+        XCTAssertEqual(item("reply").line, "Ann trả lời bình luận trong Plan")
+        XCTAssertEqual(item("comment").line, "Ann bình luận trong Plan")
+        XCTAssertEqual(item("share").line, "Ann chia sẻ Plan với bạn")
+        XCTAssertEqual(item("mention", actor: "").line, "Ai đó nhắc bạn trong Plan")
+        XCTAssertEqual(item("comment", actor: "  ").line, "Ai đó bình luận trong Plan")
+    }
+
+    func testRefFragments() {
+        XCTAssertEqual(refFragment("tabc"), "thread=abc")
+        XCTAssertEqual(refFragment("ts2:x_y.z~@+-"), "thread=s2:x_y.z~@+-")
+        XCTAssertEqual(refFragment("c12"), "comments")
+        XCTAssertNil(refFragment(nil))
+        XCTAssertNil(refFragment(""))
+        XCTAssertNil(refFragment("t"))
+        XCTAssertNil(refFragment("ta#b"))
+        XCTAssertNil(refFragment("t" + String(repeating: "a", count: 41)))
+        XCTAssertNil(refFragment("x1"))
+    }
+
+    func testAppliesFragmentToFrameURL() {
+        let url = URL(string: "https://c.example.com/f/x/index.html")!
+        XCTAssertEqual(withFragment(url, "thread=abc").absoluteString, "https://c.example.com/f/x/index.html#thread=abc")
+        XCTAssertEqual(withFragment(URL(string: "https://c.example.com/f/x/index.html?s=1#old")!, "thread=abc").absoluteString,
+                       "https://c.example.com/f/x/index.html?s=1#thread=abc")
+        XCTAssertEqual(withFragment(url, nil), url)
+        XCTAssertEqual(withFragment(url, "comments"), url, "comments opens the sheet, not the frame")
+    }
+
+    func testPushTapPayloadOpensPage() {
+        XCTAssertEqual(pushRoute(["aps": [:], "page_id": "p1", "ref": "tabc"]), PageRoute(id: "p1", fragment: "thread=abc"))
+        XCTAssertEqual(pushRoute(["page_id": "p1", "ref": "c9"]), PageRoute(id: "p1", fragment: "comments"))
+        XCTAssertEqual(pushRoute(["page_id": "p1", "ref": ""]), PageRoute(id: "p1"))
+        XCTAssertEqual(pushRoute(["page_id": "p1"]), PageRoute(id: "p1"))
+        XCTAssertNil(pushRoute(["page_id": ""]))
+        XCTAssertNil(pushRoute(["aps": [:]]))
+    }
+
+    // MARK: registrar
+
+    func testPlatformFollowsBuildConfiguration() {
+        XCTAssertEqual(PushRegistrar.platform(debug: true), "apns_sandbox")
+        XCTAssertEqual(PushRegistrar.platform(debug: false), "apns")
+        #if DEBUG
+        XCTAssertEqual(PushRegistrar.current, "apns_sandbox")
+        #else
+        XCTAssertEqual(PushRegistrar.current, "apns")
+        #endif
+    }
+
+    func testHexToken() {
+        XCTAssertEqual(PushRegistrar.hex(Data([0x00, 0xab, 0x0f, 0xff])), "00ab0fff")
+    }
+
+    func testSkipsWhenServerHasNoAPNs() async {
+        stub([])
+        let r = PushRegistrar(platform: "apns")
+        XCTAssertFalse(r.wanted(push: ["fcm"]))
+        XCTAssertFalse(r.wanted(push: nil))
+        XCTAssertTrue(r.wanted(push: ["fcm", "apns"]))
+        await r.register(api: api, push: ["fcm"], token: "ab")
+        await r.register(api: api, push: nil, token: "ab")
+        XCTAssertTrue(seen.isEmpty)
+    }
+
+    func testRegistersOncePerToken() async {
+        stub([])
+        let r = PushRegistrar(platform: "apns")
+        await r.register(api: api, push: ["apns"], token: "ab")
+        await r.register(api: api, push: ["apns"], token: "ab")
+        XCTAssertEqual(seen.count, 1)
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: Data(bodies[0].utf8)) as? [String: String],
+                       ["platform": "apns", "token": "ab"])
+        await r.register(api: api, push: ["apns"], token: "cd")
+        XCTAssertEqual(seen.count, 2)
+    }
+
+    func testFailedRegisterIsRetriedNextTime() async {
+        stub([(400, #"{"error":"push via apns is not enabled on this server"}"#)])
+        let r = PushRegistrar(platform: "apns")
+        await r.register(api: api, push: ["apns"], token: "ab")
+        await r.register(api: api, push: ["apns"], token: "ab")
+        XCTAssertEqual(seen.count, 2)
+    }
+
+    func testUnregisterDeletesThenRegistersAgain() async {
+        stub([(204, ""), (500, ""), (204, "")])
+        let r = PushRegistrar(platform: "apns_sandbox")
+        await r.unregister(api: api)
+        XCTAssertTrue(seen.isEmpty, "nothing registered, nothing to delete")
+        await r.register(api: api, push: ["apns"], token: "ab")
+        await r.unregister(api: api) // a 500 must not throw
+        XCTAssertEqual(seen[1].httpMethod, "DELETE")
+        XCTAssertEqual(seen[1].timeoutInterval, 5)
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: Data(bodies[1].utf8)) as? [String: String],
+                       ["platform": "apns_sandbox", "token": "ab"])
+        await r.register(api: api, push: ["apns"], token: "ab")
+        XCTAssertEqual(seen[2].httpMethod, "POST", "a later sign-in registers the same token again")
+    }
+
+    func testUnregisterGivesUpAfterTimeout() async {
+        stub([])
+        // The request itself may wait 10 s, so only the 0.3 s race timer can end this early.
+        let r = PushRegistrar(platform: "apns", timeout: 0.3, requestTimeout: 10)
+        await r.register(api: api, push: ["apns"], token: "ab")
+        StubURLProtocol.handler = { _ in Thread.sleep(forTimeInterval: 3); return (204, Data()) }
+        let started = Date()
+        await r.unregister(api: api)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1.5, "sign-out must not wait on a slow server")
+    }
+
+    func testMeCarriesUnread() async throws {
+        stub([(200, #"{"id":1,"email":"ann@example.com","name":"Ann","avatar_url":"","is_admin":false,"unread":6,"push":[]}"#)])
+        let me = try await api.me()
+        XCTAssertEqual(me.unread, 6)
+    }
+
+    func testForgetDropsRegistrationWithoutRequest() async {
+        stub([])
+        let system = FakeSystem()
+        let r = PushRegistrar(platform: "apns", system: system)
+        await r.register(api: api, push: ["apns"], token: "ab")
+        r.forget()
+        XCTAssertEqual(system.unregisters, 1, "APNs then answers 410 and the server prunes the row")
+        await r.unregister(api: api)
+        XCTAssertEqual(seen.count, 1, "no DELETE: the bearer is dead")
+        await r.register(api: api, push: ["apns"], token: "ab")
+        XCTAssertEqual(seen.count, 2)
+    }
+
+    func testSignOutDuringInFlightRegisterDeletesAndForgets() async throws {
+        let system = FakeSystem()
+        let r = PushRegistrar(platform: "apns", system: system)
+        StubURLProtocol.handler = { [unowned self] req in
+            seen.append(req)
+            if req.httpMethod == "POST" && seen.count == 1 { Thread.sleep(forTimeInterval: 0.5) }
+            return (204, Data())
+        }
+        let launch = Task { await r.register(api: api, push: ["apns"], token: "ab") }
+        while seen.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        await r.unregister(api: api)
+        XCTAssertEqual(seen.map(\.httpMethod), ["POST", "DELETE"], "the in-flight row is deleted after its POST lands")
+        XCTAssertEqual(system.unregisters, 1)
+        await launch.value
+        await r.register(api: api, push: ["apns"], token: "ab")
+        XCTAssertEqual(seen.map(\.httpMethod), ["POST", "DELETE", "POST"], "the next sign-in registers the same token again")
+    }
+}
+
+private final class FakeSystem: PushSystem {
+    var unregisters = 0
+    func unregisterForRemoteNotifications() { unregisters += 1 }
+}

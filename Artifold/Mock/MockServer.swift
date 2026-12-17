@@ -11,6 +11,23 @@ enum MockServer {
 
     private static let me = #"{"id":1,"email":"linh@example.com","name":"Linh Tran","avatar_url":"","is_admin":true}"#
 
+    private struct Note { let id: Int; let kind, page, actor, ref, at: String }
+    private static let notes: [Note] = [
+        .init(id: 4, kind: "mention", page: "p-mockups", actor: "Minh Pham", ref: "tth1", at: "2026-12-11T01:40:00Z"),
+        .init(id: 3, kind: "comment", page: "p-roadmap", actor: "Minh Pham", ref: "c1", at: "2026-12-11T00:10:00Z"),
+        .init(id: 2, kind: "share", page: "p-retro", actor: "", ref: "", at: "2026-12-10T16:00:00Z"),
+        .init(id: 1, kind: "reply", page: "p-roadmap", actor: "An Vo", ref: "c2", at: "2026-12-09T10:00:00Z"),
+    ]
+    nonisolated(unsafe) private static var readNotes: Set<Int> = [1]
+    private static var unread: Int { notes.filter { !readNotes.contains($0.id) }.count }
+
+    private static func notesJSON() -> String {
+        notes.map { n in
+            let title = pages.first { $0.id == n.page }?.title ?? ""
+            return #"{"id":\#(n.id),"kind":"\#(n.kind)","page_id":"\#(n.page)","page_title":"\#(title)","actor_name":"\#(n.actor)","ref":"\#(n.ref)","created_at":"\#(n.at)","read":\#(readNotes.contains(n.id))}"#
+        }.joined(separator: ",")
+    }
+
     private struct Fixture { let id, title, owner, ownerName, role, visibility, updated: String; let version: Int; let pinned: Bool; let tab: String; var kind: String? = nil }
     nonisolated(unsafe) private static var pages: [Fixture] = [
         .init(id: "p-roadmap", title: "Q1 roadmap", owner: "linh@example.com", ownerName: "Linh Tran", role: "owner", visibility: "team", updated: "2026-12-07T08:30:00Z", version: 4, pinned: true, tab: "mine"),
@@ -54,7 +71,14 @@ enum MockServer {
         switch (method, parts.first ?? "") {
         case ("POST", "auth"): return ok(#"{"token":"mock-token","user":\#(me)}"#)
         case ("DELETE", "auth"): return none
-        case ("GET", "me"): return ok(me)
+        case ("GET", "me"): return ok(String(me.dropLast()) + #","unread":\#(unread),"push":[]}"#)
+        case ("GET", "notifications"): return ok(#"{"items":[\#(notesJSON())],"unread":\#(unread)}"#)
+        case ("POST", "notifications"):
+            let body = (try? JSONSerialization.jsonObject(with: StubURLProtocol.body(of: req)) as? [String: Any]) ?? [:]
+            if body["all"] as? Bool == true { readNotes.formUnion(notes.map(\.id)) }
+            readNotes.formUnion(body["ids"] as? [Int] ?? [])
+            return ok(#"{"unread":\#(unread)}"#)
+        case (_, "push"): return none
         case ("GET", "emails"): return ok(#"{"emails":["minh@example.com","an@example.com","quynh@example.com"]}"#)
         case ("GET", "keys"): return ok(#"{"keys":[{"id":3,"name":"Work laptop","prefix":"ak_7f3a","created_at":"2026-11-02T08:00:00Z","last_used_at":"2026-12-07T07:55:00Z"}]}"#)
         case ("POST", "keys"): return ok(#"{"key":"ak_mock_shown_once_9c1e","item":{"id":4,"name":"Phone","prefix":"ak_9c1e","created_at":"2026-12-07T09:00:00Z","last_used_at":null}}"#)
@@ -71,7 +95,7 @@ enum MockServer {
             let q = (query.first { $0.name == "q" }?.value ?? "").lowercased()
             let list = pages.filter { $0.tab == tab && (q.isEmpty || $0.title.lowercased().contains(q)) }
                 .sorted { $0.pinned && !$1.pinned }
-            return ok(#"{"pages":[\#(list.map(pageJSON).joined(separator: ","))]}"#)
+            return ok(#"{"pages":[\#(list.map(pageJSON).joined(separator: ","))],"unread":\#(unread)}"#)
         }
         guard let i = pages.firstIndex(where: { $0.id == parts[1] }) else { return (404, Data(#"{"error":"page not found"}"#.utf8)) }
         let p = pages[i]
@@ -134,7 +158,9 @@ enum MockServer {
         .bar{height:8px;border-radius:4px;background:#b94e28}a{color:#b94e28}</style></head><body>
         <header><h1>\(title)</h1><div>Published from Claude Code · December 2026</div></header>
         <main><div class=cards><div class=card><div class=n>\(12 + hue % 30)</div>open items</div><div class=card><div class=n>\(60 + hue % 35)%</div>complete</div></div>
-        <table>\(rows)</table><p>See the <a href="https://example.com/spec">full spec</a> for details.</p></main></body></html>
+        <table>\(rows)</table><p>See the <a href="https://example.com/spec">full spec</a> for details.</p>
+        <p id=hash style="font:13px monospace"></p></main>
+        <script>const show = () => hash.textContent = location.hash ? 'Opened at ' + location.hash : ''; show(); addEventListener('hashchange', show)</script></body></html>
         """
     }
 }

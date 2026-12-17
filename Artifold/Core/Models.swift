@@ -6,6 +6,9 @@ struct User: Codable, Hashable {
     let name: String
     let avatarUrl: String?
     let isAdmin: Bool
+    /// Only `GET /me` carries these; push lists the providers the server has on ("fcm", "apns").
+    var unread: Int?
+    var push: [String]?
 }
 
 struct Person: Codable, Hashable {
@@ -183,4 +186,70 @@ struct UploadFile {
 /// Like the web: only plain pages swap in a fresh signed URL; live pages keep their stream on a live token.
 func needsFreshFrame(kind: String?, elapsed: TimeInterval, refreshAfter: TimeInterval) -> Bool {
     kind == nil && elapsed > refreshAfter
+}
+
+/// `GET /pages` also returns the unread notification count.
+struct PageList: Decodable {
+    let pages: [Page]
+    let unread: Int?
+}
+
+/// One row of `GET /notifications`; not named Notification so Foundation's type stays visible.
+struct ActivityItem: Decodable, Hashable, Identifiable {
+    let id: Int64
+    let kind: String
+    let pageId: String
+    let pageTitle: String
+    let actorName: String
+    let ref: String
+    let createdAt: Date
+    let read: Bool
+
+    /// Same wording as the web activity page.
+    var line: String {
+        let actor = actorName.trimmingCharacters(in: .whitespaces)
+        let who = actor.isEmpty ? "Ai đó" : actorName
+        switch kind {
+        case "mention": return "\(who) nhắc bạn trong \(pageTitle)"
+        case "reply": return "\(who) trả lời bình luận trong \(pageTitle)"
+        case "share": return "\(who) chia sẻ \(pageTitle) với bạn"
+        default: return "\(who) bình luận trong \(pageTitle)"
+        }
+    }
+}
+
+struct ActivityFeed: Decodable {
+    let items: [ActivityItem]
+    let unread: Int
+}
+
+/// `t<thread>` opens that design thread, `c<id>` the page comments; anything else opens the page.
+func refFragment(_ ref: String?) -> String? {
+    guard let ref else { return nil }
+    let thread = ref.dropFirst()
+    // Same id rule as the design runtime, so nothing else can ride into the fragment.
+    if ref.hasPrefix("t"), (1...40).contains(thread.count),
+       thread.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "_.~:@+-".contains($0)) }) {
+        return "thread=" + thread
+    }
+    return ref.hasPrefix("c") ? "comments" : nil
+}
+
+/// The frame URL with the deep-link fragment; `comments` opens the sheet instead.
+func withFragment(_ url: URL, _ fragment: String?) -> URL {
+    guard let fragment, fragment != "comments", var c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+    c.fragment = fragment
+    return c.url ?? url
+}
+
+/// The page a tapped APNs payload points at; `page_id` and `ref` sit at the top level.
+func pushRoute(_ info: [AnyHashable: Any]) -> PageRoute? {
+    guard let id = info["page_id"] as? String, !id.isEmpty else { return nil }
+    return PageRoute(id: id, fragment: refFragment(info["ref"] as? String))
+}
+
+/// A page to open, with the fragment a notification asked for.
+struct PageRoute: Hashable {
+    let id: String
+    var fragment: String? = nil
 }

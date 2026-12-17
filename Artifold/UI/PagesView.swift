@@ -9,7 +9,9 @@ struct PagesView: View {
     @State private var error: String?
     @State private var showNew = false
     @State private var showSettings = false
-    @State private var path: [String] = []
+    @State private var path: [Route] = []
+
+    enum Route: Hashable { case page(PageRoute), activity }
 
     private var heading: String {
         switch tab {
@@ -41,7 +43,7 @@ struct PagesView: View {
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 14)], spacing: 14) {
                     ForEach(pages) { page in
-                        NavigationLink(value: page.id) { PageCard(page: page) }
+                        NavigationLink(value: Route.page(PageRoute(id: page.id))) { PageCard(page: page) }
                             .buttonStyle(.plain)
                             .contextMenu { menu(for: page) }
                     }
@@ -56,13 +58,38 @@ struct PagesView: View {
                 try? await Task.sleep(for: .milliseconds(query.isEmpty ? 0 : 300))
                 if !Task.isCancelled { await load() }
             }
-            .navigationDestination(for: String.self) { id in
-                PageView(id: id, onChange: { Task { await load() } })
+            .navigationDestination(for: Route.self) { route in
+                switch route {
+                case let .page(p): PageView(id: p.id, fragment: p.fragment, onChange: { Task { await load() } })
+                case .activity: ActivityView { path.append(.page($0)) }
+                }
+            }
+            .onChange(of: model.pendingPage, initial: true) { _, link in
+                guard let link else { return }
+                model.pendingPage = nil
+                path.append(.page(link))
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { showSettings = true } label: { Image(systemName: "person.crop.circle") }
                         .accessibilityLabel("Settings")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { path.append(.activity) } label: {
+                        Image(systemName: "bell")
+                            .overlay(alignment: .topTrailing) {
+                                if model.unread > 0 {
+                                    Text(model.unread > 99 ? "99+" : "\(model.unread)")
+                                        .font(.caption2.weight(.bold)).monospacedDigit()
+                                        .padding(.horizontal, 4)
+                                        .frame(minWidth: 16, minHeight: 16)
+                                        .background(.clay, in: Capsule())
+                                        .foregroundStyle(.white)
+                                        .offset(x: 10, y: -8)
+                                }
+                            }
+                    }
+                    .accessibilityLabel(model.unread > 0 ? "Hoạt động, \(model.unread) chưa đọc" : "Hoạt động")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showNew = true } label: { Image(systemName: "plus") }
@@ -72,7 +99,7 @@ struct PagesView: View {
             .sheet(isPresented: $showNew) {
                 UploadView(mode: .create) { page in
                     Task { await load() }
-                    path.append(page.id)
+                    path.append(.page(PageRoute(id: page.id)))
                 }
             }
             .sheet(isPresented: $showSettings) { SettingsView() }
@@ -116,7 +143,9 @@ struct PagesView: View {
         loading = true
         defer { loading = false }
         do {
-            pages = try await model.api.pages(tab: tab, query: query)
+            let list = try await model.api.pageList(tab: tab, query: query)
+            pages = list.pages
+            if let unread = list.unread { model.unread = unread }
             error = nil
         } catch is CancellationError {
         } catch let e as URLError where e.code == .cancelled {
