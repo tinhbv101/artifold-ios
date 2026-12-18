@@ -2,4 +2,6 @@ Artifold.xcodeproj/
 build/
 DerivedData/
 Artifold/Info.plist
+ArtifoldWidget/Info.plist
+ArtifoldShare/Info.plist
 Config/Local.xcconfig

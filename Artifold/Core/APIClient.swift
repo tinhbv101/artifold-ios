@@ -21,10 +21,12 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest) async -> URLRequest? {
-        guard let url = request.url, WebConfig.sameOrigin(base, url) else { return nil }
+        guard let url = request.url, url.scheme == base.scheme, url.host == base.host, url.port == base.port else { return nil }
         return request
     }
 }
+
+let maxDownloadBytes: Int64 = 50 * 1024 * 1024
 
 /// Client for `/api/v1`. Auth is the bearer token only; cookies are never sent.
 @MainActor
@@ -89,7 +91,7 @@ final class APIClient {
         var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
         // `path` is already percent-encoded: user values go through `seg`.
         comps.percentEncodedPath = comps.percentEncodedPath.trimmingSuffix("/") + "/api/v1" + path
-        if !query.isEmpty { comps.queryItems = query }
+        if !query.isEmpty { comps.percentEncodedQuery = encodeQuery(query) }
         var req = URLRequest(url: comps.url!)
         req.httpMethod = method
         req.timeoutInterval = timeout
@@ -166,9 +168,53 @@ extension APIClient {
     func pages(tab: PageTab, query: String = "") async throws -> [Page] { try await pageList(tab: tab, query: query).pages }
 
     func pageList(tab: PageTab, query: String = "") async throws -> PageList {
-        var q = [URLQueryItem(name: "tab", value: tab.rawValue)]
-        if !query.isEmpty { q.append(URLQueryItem(name: "q", value: query)) }
-        return try await get(PageList.self, "/pages", query: q)
+        try await pageList(filter: PageFilter(tab: tab, q: query))
+    }
+
+    func pageList(filter: PageFilter) async throws -> PageList {
+        try await get(PageList.self, "/pages", query: filter.queryItems)
+    }
+
+    func tags() async throws -> [Tag] {
+        struct R: Decodable { let tags: [Tag] }
+        return try await get(R.self, "/tags").tags
+    }
+
+    func folders() async throws -> [Folder] {
+        struct R: Decodable { let folders: [Folder] }
+        return try await get(R.self, "/folders").folders
+    }
+
+    func views() async throws -> [SavedView] {
+        struct R: Decodable { let views: [SavedView] }
+        return try await get(R.self, "/views").views
+    }
+
+    func addToBoard(pageId: String, element: (Double, Double) -> [String: Any]) async throws {
+        let frame = try await frameURL(id: pageId).url
+        let guardRedirects = RedirectGuard(base: frame)
+        var streamReq = URLRequest(url: LiveBoard.streamURL(frame))
+        streamReq.httpShouldHandleCookies = false
+        streamReq.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        let (bytes, resp) = try await session.bytes(for: streamReq, delegate: guardRedirects)
+        defer { bytes.task.cancel() }
+        try Self.checkLive(resp, body: nil)
+        let hello = try await LiveBoard.readHello(bytes)
+        guard let token = hello.liveToken else { throw APIError.server(status: 403, message: "You can't edit this board.") }
+        let at = LiveBoard.placement(hello.snapshot ?? [])
+        var ops = URLRequest(url: LiveBoard.opsURL(frame, liveToken: token))
+        ops.httpMethod = "POST"
+        ops.httpShouldHandleCookies = false
+        ops.httpBody = try LiveBoard.opsBody(id: LiveBoard.newId(), data: element(at.x, at.y))
+        let (data, opsResp) = try await session.data(for: ops, delegate: guardRedirects)
+        try Self.checkLive(opsResp, body: data)
+    }
+
+    private static func checkLive(_ resp: URLResponse, body: Data?) throws {
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard !(200..<300).contains(status) else { return }
+        let msg = body.flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }?["error"]
+        throw APIError.server(status: status, message: msg ?? HTTPURLResponse.localizedString(forStatusCode: status))
     }
 
     func page(id: String) async throws -> PageDetail { try await get(PageDetail.self, "/pages/\(seg(id))") }
@@ -198,7 +244,7 @@ extension APIClient {
     }
 
     /// Built from the id, not `export_url`, so the bearer token only ever goes to `baseURL`.
-    func export(id: String, format: String, maxBytes: Int64 = WebConfig.maxDownloadBytes) async throws -> ExportFile {
+    func export(id: String, format: String, maxBytes: Int64 = maxDownloadBytes) async throws -> ExportFile {
         guard ["xlsx", "pdf", "png"].contains(format) else { throw APIError.server(status: 0, message: "Unsupported export format.") }
         let (data, resp) = try await fetch("GET", "/pages/\(seg(id))/export.\(format)", timeout: Self.exportTimeout, maxBytes: maxBytes)
         let name = dispositionFilename(resp?.value(forHTTPHeaderField: "Content-Disposition"))

@@ -80,6 +80,9 @@ enum MockServer {
             if let page = body["page_id"] as? String { readNotes.formUnion(notes.filter { $0.page == page }.map(\.id)) }
             return ok(#"{"unread":\#(unread)}"#)
         case (_, "push"): return none
+        case ("GET", "tags"): return ok(#"{"tags":[{"name":"q1","count":2},{"name":"design","count":1}]}"#)
+        case ("GET", "folders"): return ok(#"{"folders":[{"id":1,"name":"Planning","parent_id":null,"can_manage":true},{"id":2,"name":"2027","parent_id":1,"can_manage":true}]}"#)
+        case ("GET", "views"): return ok(#"{"views":[{"id":1,"name":"Boards","query":"kind=board&tab=all"}]}"#)
         case ("GET", "emails"): return ok(#"{"emails":["minh@example.com","an@example.com","quynh@example.com"]}"#)
         case ("GET", "keys"): return ok(#"{"keys":[{"id":3,"name":"Work laptop","prefix":"ak_7f3a","created_at":"2026-11-02T08:00:00Z","last_used_at":"2026-12-07T07:55:00Z"}]}"#)
         case ("POST", "keys"): return ok(#"{"key":"ak_mock_shown_once_9c1e","item":{"id":4,"name":"Phone","prefix":"ak_9c1e","created_at":"2026-12-07T09:00:00Z","last_used_at":null}}"#)
@@ -94,7 +97,9 @@ enum MockServer {
             if method == "POST" { return ok(pageJSON(pages[2])) }
             let tab = query.first { $0.name == "tab" }?.value ?? "mine"
             let q = (query.first { $0.name == "q" }?.value ?? "").lowercased()
-            let list = pages.filter { $0.tab == tab && (q.isEmpty || $0.title.lowercased().contains(q)) }
+            let kind = query.first { $0.name == "kind" }?.value
+            let list = pages.filter { (tab == "all" ? $0.tab != "trash" : $0.tab == tab) && (q.isEmpty || $0.title.lowercased().contains(q))
+                && (kind == nil || $0.kind == kind || (kind == "plain" && $0.kind == nil)) }
                 .sorted { $0.pinned && !$1.pinned }
             return ok(#"{"pages":[\#(list.map(pageJSON).joined(separator: ","))],"unread":\#(unread)}"#)
         }

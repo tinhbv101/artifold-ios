@@ -146,12 +146,5 @@ extension Page {
         return deletedAt != nil ? "trash" : kindIcon
     }
 
-    var kindIcon: String {
-        switch kind {
-        case "board": "scribble.variable"
-        case "sheet": "tablecells"
-        case "design": "paintbrush.pointed"
-        default: "doc.richtext"
-        }
-    }
+    var kindIcon: String { kindSymbol(kind) }
 }

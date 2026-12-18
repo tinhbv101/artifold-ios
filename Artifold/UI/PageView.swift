@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 
 struct PageView: View {
     let id: String
@@ -20,6 +21,8 @@ struct PageView: View {
     @State private var newTitle = ""
     @State private var exportTask: Task<Void, Never>?
     @State private var commentsAsked = false
+    @State private var offlineCopy: OfflineEntry?
+    private static let needsNetwork = "Needs a network connection"
 
     /// Phone landscape: the page gets the whole screen, without app bars.
     private var compact: Bool { verticalSizeClass == .compact }
@@ -30,7 +33,14 @@ struct PageView: View {
         Group {
             if let frameURL {
                 // In portrait the content ends above the bottom toolbar, so page-fixed bars stay visible.
-                ContentWebView(url: withFragment(frameURL, fragment)).ignoresSafeArea(edges: compact ? .all : [])
+                ContentWebView(url: withFragment(frameURL, fragment), onLoaded: saveOffline).ignoresSafeArea(edges: compact ? .all : [])
+            } else if let offlineCopy, let file = model.offline.find(offlineCopy.id) {
+                VStack(spacing: 0) {
+                    Text("Offline copy").font(.caption).foregroundStyle(.muted).padding(6)
+                    OfflineWebView(file: file)
+                }
+            } else if error == Self.needsNetwork {
+                ContentUnavailableView(Self.needsNetwork, systemImage: "wifi.slash")
             } else if let error {
                 ContentUnavailableView("Can't open this page", systemImage: "exclamationmark.triangle", description: Text(error))
             } else {
@@ -39,7 +49,7 @@ struct PageView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.paper)
-        .navigationTitle(page?.title ?? "")
+        .navigationTitle(page?.title ?? offlineCopy?.title ?? "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { if let page { toolbar(page) } }
         .toolbar(compact ? .hidden : .automatic, for: .navigationBar, .bottomBar)
@@ -73,7 +83,7 @@ struct PageView: View {
     private func toolbar(_ page: Page) -> some ToolbarContent {
         ToolbarItemGroup(placement: .bottomBar) {
             if page.deletedAt == nil {
-                Button { act { try await model.api.setPinned(id: id, !page.pinned); await load() } } label: {
+                Button { act { try await model.togglePin(id: id, !page.pinned); await load() } } label: {
                     Image(systemName: page.pinned ? "pin.fill" : "pin")
                 }
                 .accessibilityLabel(page.pinned ? "Unpin" : "Pin")
@@ -160,10 +170,25 @@ struct PageView: View {
                 loadedAt = Date()
             }
             page = d.page
+            offlineCopy = nil
             // Once, after `page` is set: the sheet body needs it, and returning must not reopen it.
             if fragment == "comments", !commentsAsked { commentsAsked = true; sheet = .comments }
         } catch {
+            if isNetworkFailure(error), frameURL == nil {
+                offlineCopy = model.offline.entries().first { $0.id == id }
+                if offlineCopy == nil { self.error = Self.needsNetwork }
+                return
+            }
+            if case let APIError.server(status, _) = error, status == 403 || status == 404 { model.offline.remove(id) }
             self.error = error.localizedDescription
+        }
+    }
+
+    private func saveOffline(_ wv: WKWebView) {
+        guard let page, page.kind == nil, page.deletedAt == nil else { return }
+        let store = model.offline
+        wv.createWebArchiveData { result in
+            if case let .success(data) = result { store.store(data, id: page.id, title: page.title) }
         }
     }
 

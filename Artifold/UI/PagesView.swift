@@ -2,9 +2,11 @@ import SwiftUI
 
 struct PagesView: View {
     @Environment(AppModel.self) private var model
-    @State private var tab: PageTab = .mine
+    @State private var filter = PageFilter()
     @State private var query = ""
     @State private var pages: [Page] = []
+    @State private var offline: [OfflineEntry] = []
+    @State private var facets = Facets()
     @State private var loading = false
     @State private var error: String?
     @State private var showNew = false
@@ -13,11 +15,14 @@ struct PagesView: View {
 
     enum Route: Hashable { case page(PageRoute), activity }
 
+    private var tab: PageTab { filter.tab }
+
     private var heading: String {
         switch tab {
         case .mine: "Your pages"
         case .shared: "Shared with you"
         case .team: "Team pages"
+        case .all: "All pages"
         case .trash: "Trash"
         }
     }
@@ -25,17 +30,33 @@ struct PagesView: View {
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
-                Picker("Pages", selection: $tab) {
+                Picker("Pages", selection: $filter.tab) {
                     ForEach(PageTab.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal)
                 .padding(.bottom, 8)
 
+                FilterChips(filter: filter, facets: facets) { f in
+                    filter = f
+                    query = f.q
+                }
+
                 if let error {
                     Text(error).font(.footnote).foregroundStyle(.clay).padding()
                 }
-                if pages.isEmpty && !loading {
+                if pages.isEmpty && !offline.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Saved for offline reading").font(.headline)
+                        ForEach(offline) { e in
+                            NavigationLink(value: Route.page(PageRoute(id: e.id))) {
+                                Label(e.title, systemImage: "arrow.down.circle").lineLimit(1)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+                } else if pages.isEmpty && !loading {
                     ContentUnavailableView(query.isEmpty ? "No pages yet" : "No matches",
                                            systemImage: tab == .trash ? "trash" : "doc.richtext",
                                            description: Text(emptyHint))
@@ -52,9 +73,10 @@ struct PagesView: View {
             }
             .background(.paper)
             .navigationTitle(heading)
-            .searchable(text: $query, prompt: "Search")
+            .searchable(text: $query, prompt: "Search titles, content, comments, tags…")
             .refreshable { await load() }
-            .task(id: "\(tab.rawValue)|\(query)") {
+            .task { await loadFacets() }
+            .task(id: "\(filter.encoded)|\(query)") {
                 try? await Task.sleep(for: .milliseconds(query.isEmpty ? 0 : 300))
                 if !Task.isCancelled { await load() }
             }
@@ -111,6 +133,7 @@ struct PagesView: View {
         case .mine: "Publish from Claude Code, or tap + to upload."
         case .shared: "Pages people share with you show up here."
         case .team: "Pages shared with the whole team show up here."
+        case .all: "Your pages, pages shared with you and team pages show up here."
         case .trash: "Trashed pages show up here."
         }
     }
@@ -118,7 +141,7 @@ struct PagesView: View {
     @ViewBuilder private func menu(for page: Page) -> some View {
         if page.deletedAt == nil {
             Button(page.pinned ? "Unpin" : "Pin", systemImage: page.pinned ? "pin.slash" : "pin") {
-                run { try await model.api.setPinned(id: page.id, !page.pinned) }
+                run { try await model.togglePin(id: page.id, !page.pinned) }
             }
             if page.role == .owner {
                 Button("Move to Trash", systemImage: "trash", role: .destructive) {
@@ -143,15 +166,26 @@ struct PagesView: View {
         loading = true
         defer { loading = false }
         do {
-            let list = try await model.api.pageList(tab: tab, query: query)
+            var f = filter
+            f.q = query
+            let list = try await model.api.pageList(filter: f)
             pages = list.pages
+            offline = []
             if let unread = list.unread { model.unread = unread }
             error = nil
+            if query.isEmpty { model.syncPins() }
         } catch is CancellationError {
         } catch let e as URLError where e.code == .cancelled {
         } catch {
+            if isNetworkFailure(error) { offline = model.offline.entries() }
             self.error = error.localizedDescription
         }
+    }
+
+    private func loadFacets() async {
+        guard let tags = try? await model.api.tags(), let folders = try? await model.api.folders(),
+              let views = try? await model.api.views() else { return }
+        facets = Facets(tags: tags, folders: folders, views: views)
     }
 }
 
@@ -196,6 +230,12 @@ struct PageCard: View {
                 Label(page.visibility.label, systemImage: page.visibility.icon)
                     .font(.caption2)
                     .foregroundStyle(.muted)
+                if let tags = page.tags, !tags.isEmpty {
+                    Text(tags.map { "#" + $0 }.joined(separator: " "))
+                        .font(.caption2)
+                        .foregroundStyle(.muted)
+                        .lineLimit(1)
+                }
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)

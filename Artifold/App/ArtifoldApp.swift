@@ -70,5 +70,6 @@ struct RootView: View {
             }
         }
         .task { await model.start() }
+        .onOpenURL { model.open($0) }
     }
 }

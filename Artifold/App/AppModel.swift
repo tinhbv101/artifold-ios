@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import UserNotifications
 import WebKit
+import WidgetKit
 
 enum Theme: String, CaseIterable, Identifiable {
     case system, light, dark
@@ -18,6 +19,7 @@ enum Theme: String, CaseIterable, Identifiable {
 @Observable @MainActor
 final class AppModel {
     let api: APIClient
+    let offline = OfflineStore.shared
     let isMock: Bool
     let isRunningTests = NSClassFromString("XCTestCase") != nil
     private(set) var user: User?
@@ -45,17 +47,23 @@ final class AppModel {
             StubURLProtocol.handler = MockServer.respond
             api = APIClient(baseURL: MockServer.baseURL, tokens: MemoryTokenStore(), session: StubURLProtocol.session())
         } else {
-            api = APIClient(baseURL: base, tokens: KeychainTokenStore())
+            api = APIClient(baseURL: base, tokens: Self.sharedKeychain())
         }
         #else
         isMock = false
-        api = APIClient(baseURL: Self.productionURL, tokens: KeychainTokenStore())
+        api = APIClient(baseURL: Self.productionURL, tokens: Self.sharedKeychain())
         #endif
         api.onUnauthorized = { [weak self] in
             // The session is gone, so the server row cannot be deleted from here.
             self?.push.forget()
             self?.clearLocalData()
         }
+    }
+
+    private static func sharedKeychain() -> KeychainTokenStore {
+        let store = KeychainTokenStore()
+        store.moveToSharedGroup()
+        return store
     }
 
     /// From `ARTIFOLD_BASE_URL` in Config/Local.xcconfig, via Info.plist.
@@ -80,6 +88,7 @@ final class AppModel {
             user = me
             unread = me.unread ?? unread
             startError = nil
+            syncPins()
             await setUpPush(me)
         } catch APIError.unauthorized {
             user = nil
@@ -103,6 +112,25 @@ final class AppModel {
         _ = try? await center.requestAuthorization(options: [.alert, .badge, .sound])
         guard await center.notificationSettings().authorizationStatus != .denied else { return }
         UIApplication.shared.registerForRemoteNotifications()
+    }
+
+    func syncPins() {
+        guard !isRunningTests else { return }
+        SharedStore.shared.baseURL = isMock ? nil : api.baseURL
+        Task {
+            guard user != nil, let pages = try? await api.pageList(filter: PageFilter(tab: .all)).pages, user != nil else { return }
+            SharedStore.shared.widget = WidgetState(signedIn: true, pins: widgetPins(pages))
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+
+    func togglePin(id: String, _ on: Bool) async throws {
+        try await api.setPinned(id: id, on)
+        syncPins()
+    }
+
+    func open(_ url: URL) {
+        if let id = pageID(from: url) { pendingPage = PageRoute(id: id) }
     }
 
     func pushToken(_ token: Data) {
@@ -138,6 +166,11 @@ final class AppModel {
         unread = 0
         pendingPage = nil
         ThumbnailCache.shared.clear()
+        offline.clear()
+        if !isRunningTests {
+            SharedStore.shared.widget = WidgetState()
+            WidgetCenter.shared.reloadAllTimelines()
+        }
         WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
                                                 modifiedSince: .distantPast) {}
     }

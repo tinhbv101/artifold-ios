@@ -16,6 +16,9 @@ targets:
     type: application
     platform: iOS
     sources: [Artifold]
+    dependencies:
+      - target: ArtifoldWidget
+      - target: ArtifoldShare
     configFiles:
       Debug: Config/Local.xcconfig
       Release: Config/Local.xcconfig
@@ -50,6 +53,57 @@ targets:
           - CFBundleURLName: app.artifold
             CFBundleURLSchemes: [artifold]
         ITSAppUsesNonExemptEncryption: false
+        ArtifoldKeychainGroup: $(AppIdentifierPrefix)app.artifold.shared
+  ArtifoldWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - ArtifoldWidget
+      - Artifold/Core/Models.swift
+      - Artifold/Core/SharedStore.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.artifold.widget
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: Config/Widget.entitlements
+    info:
+      path: ArtifoldWidget/Info.plist
+      properties:
+        CFBundleDisplayName: Artifold
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+  ArtifoldShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - ArtifoldShare
+      - Artifold/Core/APIClient.swift
+      - Artifold/Core/Models.swift
+      - Artifold/Core/Multipart.swift
+      - Artifold/Core/TokenStore.swift
+      - Artifold/Core/ShareIn.swift
+      - Artifold/Core/SharedStore.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.artifold.share
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: Config/Share.entitlements
+    info:
+      path: ArtifoldShare/Info.plist
+      properties:
+        CFBundleDisplayName: Artifold
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ArtifoldKeychainGroup: $(AppIdentifierPrefix)app.artifold.shared
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsImageWithMaxCount: 1
   ArtifoldTests:
     type: bundle.unit-test
     platform: iOS

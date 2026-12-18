@@ -25,7 +25,7 @@ enum WebConfig {
         return origin.map { sameOrigin($0, target) } ?? false
     }
 
-    static let maxDownloadBytes: Int64 = 50 * 1024 * 1024
+    static let maxDownloadBytes = Artifold.maxDownloadBytes
     static func tooLarge(_ bytes: Int64) -> Bool { bytes > maxDownloadBytes }
 
     /// A pause after each sheet closes, so a page clicking downloads in a loop can't reopen it at once.
@@ -38,6 +38,7 @@ enum WebConfig {
 /// Full-screen page content. Main-frame navigation stays on the content origin; other links go to the system browser.
 struct ContentWebView: UIViewRepresentable {
     let url: URL
+    var onLoaded: ((WKWebView) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -52,6 +53,7 @@ struct ContentWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ wv: WKWebView, context: Context) {
+        context.coordinator.onLoaded = onLoaded
         guard context.coordinator.origin != url else { return }
         context.coordinator.origin = url
         wv.load(URLRequest(url: url))
@@ -59,6 +61,7 @@ struct ContentWebView: UIViewRepresentable {
 
     @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
         var origin: URL?
+        var onLoaded: ((WKWebView) -> Void)?
         /// One download at a time, and none while its share sheet or alert is up, so a page can't stack modals.
         private var busy = false
         private var current: (download: WKDownload, file: URL, progress: NSKeyValueObservation)?
@@ -78,6 +81,10 @@ struct ContentWebView: UIViewRepresentable {
             // Only a tap leaves the app; script redirects off the content origin are dropped.
             if action.navigationType == .linkActivated { openExternally(target) }
             decisionHandler(.cancel)
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            onLoaded?(webView)
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
@@ -160,6 +167,43 @@ struct ContentWebView: UIViewRepresentable {
         private func openExternally(_ url: URL) {
             guard ["http", "https", "mailto", "tel"].contains(url.scheme?.lowercased() ?? "") else { return }
             UIApplication.shared.open(url)
+        }
+    }
+}
+
+struct OfflineWebView: UIViewRepresentable {
+    let file: URL
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let c = WKWebViewConfiguration()
+        c.defaultWebpagePreferences.allowsContentJavaScript = false
+        c.websiteDataStore = .nonPersistent()
+        let wv = WKWebView(frame: .zero, configuration: c)
+        wv.navigationDelegate = context.coordinator
+        wv.allowsLinkPreview = false
+        if let data = try? Data(contentsOf: file) {
+            wv.load(data, mimeType: "application/x-webarchive", characterEncodingName: "utf-8", baseURL: URL(string: "about:blank")!)
+        }
+        return wv
+    }
+
+    func updateUIView(_ wv: WKWebView, context: Context) {}
+
+    @MainActor final class Coordinator: NSObject, WKNavigationDelegate {
+        private var loaded = false
+
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                     decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+            if action.navigationType == .linkActivated, let url = action.request.url,
+               ["http", "https", "mailto", "tel"].contains(url.scheme?.lowercased() ?? "") {
+                UIApplication.shared.open(url)
+                return decisionHandler(.cancel)
+            }
+            let first = !loaded && action.targetFrame?.isMainFrame == true
+            if first { loaded = true }
+            decisionHandler(first || action.targetFrame?.isMainFrame == false ? .allow : .cancel)
         }
     }
 }

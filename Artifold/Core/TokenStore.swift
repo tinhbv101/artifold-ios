@@ -7,11 +7,23 @@ protocol TokenStore: AnyObject {
 
 /// Session token in the Keychain, readable only on this device after first unlock.
 final class KeychainTokenStore: TokenStore {
-    private let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "app.artifold",
-        kSecAttrAccount as String: "session",
-    ]
+    private let query: [String: Any]
+    private let group: String?
+
+    init(service: String = "app.artifold",
+         group: String? = Bundle.main.object(forInfoDictionaryKey: "ArtifoldKeychainGroup") as? String) {
+        query = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: "session",
+        ]
+        self.group = group?.isEmpty == false ? group : nil
+    }
+
+    func moveToSharedGroup() {
+        guard group != nil, let current = token else { return }
+        token = current
+    }
 
     var token: String? {
         get {
@@ -28,6 +40,7 @@ final class KeychainTokenStore: TokenStore {
             var q = query
             q[kSecValueData as String] = Data(newValue.utf8)
             q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            if let group { q[kSecAttrAccessGroup as String] = group }
             let status = SecItemAdd(q as CFDictionary, nil)
             assert(status == errSecSuccess, "Keychain write failed: \(status)")
         }

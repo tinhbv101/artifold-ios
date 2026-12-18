@@ -21,13 +21,14 @@ enum Role: String, Codable { case owner, editor, viewer }
 enum Visibility: String, Codable { case `private`, shared, team }
 
 enum PageTab: String, CaseIterable, Identifiable {
-    case mine, shared, team, trash
+    case mine, shared, team, all, trash
     var id: String { rawValue }
     var title: String {
         switch self {
         case .mine: "Mine"
         case .shared: "Shared"
         case .team: "Team"
+        case .all: "All"
         case .trash: "Trash"
         }
     }
@@ -52,6 +53,8 @@ struct Page: Codable, Hashable, Identifiable {
     let thumbRev: Int64?
     /// Formats `export.{pdf|png}` serves; absent from older servers, empty when exports are off.
     let exports: [String]?
+    let tags: [String]?
+    let folderId: Int64?
 
     /// Known formats only, so an unknown one never gets a menu item.
     var exportFormats: [String] { (exports ?? []).filter { ["pdf", "png"].contains($0) } }
@@ -65,8 +68,76 @@ struct Page: Codable, Hashable, Identifiable {
         case "board": "Whiteboard"
         case "sheet": "Sheet"
         case "design": "Design"
+        case "doc": "Doc"
         default: nil
         }
+    }
+}
+
+struct Tag: Decodable, Hashable {
+    let name: String
+    let count: Int
+}
+
+struct Folder: Decodable, Hashable, Identifiable {
+    let id: Int64
+    let name: String
+    let parentId: Int64?
+    let canManage: Bool
+}
+
+func childFolders(_ folders: [Folder], of parent: Int64?) -> [Folder] { folders.filter { $0.parentId == parent } }
+
+struct SavedView: Decodable, Hashable, Identifiable {
+    let id: Int64
+    let name: String
+    let query: String
+}
+
+let pageKinds: [(wire: String, label: String)] = [
+    ("board", "Whiteboard"), ("sheet", "Sheet"), ("design", "Design"), ("doc", "Doc"), ("plain", "Plain page"),
+]
+
+private let queryValueAllowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+
+func encodeQuery(_ items: [URLQueryItem]) -> String {
+    func enc(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: queryValueAllowed) ?? "" }
+    return items.map { enc($0.name) + "=" + enc($0.value ?? "") }.joined(separator: "&")
+}
+
+struct PageFilter: Hashable {
+    var tab: PageTab = .mine
+    var q = ""
+    var kind: String?
+    var tag: String?
+    var folder: Int64?
+    var extra: [String: String] = [:]
+
+    var narrowed: Bool { kind != nil || tag != nil || folder != nil || !extra.isEmpty }
+
+    var queryItems: [URLQueryItem] {
+        var out = [URLQueryItem(name: "tab", value: tab.rawValue)]
+        let text = q.trimmingCharacters(in: .whitespaces)
+        if !text.isEmpty { out.append(URLQueryItem(name: "q", value: text)) }
+        if let kind { out.append(URLQueryItem(name: "kind", value: kind)) }
+        if let tag { out.append(URLQueryItem(name: "tag", value: tag)) }
+        if let folder { out.append(URLQueryItem(name: "folder", value: String(folder))) }
+        out += extra.keys.sorted().map { URLQueryItem(name: $0, value: extra[$0]) }
+        return out
+    }
+
+    var encoded: String { encodeQuery(queryItems) }
+
+    static func parse(_ query: String) -> PageFilter {
+        let c = URLComponents(string: "?" + query.replacingOccurrences(of: "+", with: "%20"))
+        var values: [String: String] = [:]
+        for item in c?.queryItems ?? [] {
+            if let v = item.value, !v.trimmingCharacters(in: .whitespaces).isEmpty, values[item.name] == nil { values[item.name] = v }
+        }
+        let own: Set = ["tab", "q", "kind", "tag", "folder"]
+        return PageFilter(tab: values["tab"].flatMap(PageTab.init(rawValue:)) ?? .mine, q: values["q"] ?? "",
+                          kind: values["kind"], tag: values["tag"], folder: values["folder"].flatMap { Int64($0) },
+                          extra: values.filter { !own.contains($0.key) })
     }
 }
 
