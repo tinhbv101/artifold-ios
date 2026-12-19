@@ -69,6 +69,8 @@ struct Page: Codable, Hashable, Identifiable {
         case "sheet": "Sheet"
         case "design": "Design"
         case "doc": "Doc"
+        case "tasks": "Tasks"
+        case "form": "Form"
         default: nil
         }
     }
@@ -95,7 +97,8 @@ struct SavedView: Decodable, Hashable, Identifiable {
 }
 
 let pageKinds: [(wire: String, label: String)] = [
-    ("board", "Whiteboard"), ("sheet", "Sheet"), ("design", "Design"), ("doc", "Doc"), ("plain", "Plain page"),
+    ("board", "Whiteboard"), ("sheet", "Sheet"), ("design", "Design"), ("doc", "Doc"), ("tasks", "Tasks"), ("form", "Form"),
+    ("plain", "Plain page"),
 ]
 
 private let queryValueAllowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
@@ -276,15 +279,30 @@ struct ActivityItem: Decodable, Hashable, Identifiable {
     let createdAt: Date
     let read: Bool
 
-    /// Same wording as the web activity page.
+    /// Same wording as the web activity page; task and review notices are in English.
     var line: String {
         let actor = actorName.trimmingCharacters(in: .whitespaces)
         let who = actor.isEmpty ? "Ai đó" : actorName
+        let someone = actor.isEmpty ? "Someone" : actorName
         switch kind {
+        case "assign": return "\(someone) assigned you a task in \(pageTitle)"
+        case "due": return "A task of yours is due soon in \(pageTitle)"
+        case "review_request": return "\(someone) asked you to review \(pageTitle)"
+        case "review_decision": return "\(someone) answered your review request on \(pageTitle)"
         case "mention": return "\(who) nhắc bạn trong \(pageTitle)"
         case "reply": return "\(who) trả lời bình luận trong \(pageTitle)"
         case "share": return "\(who) chia sẻ \(pageTitle) với bạn"
         default: return "\(who) bình luận trong \(pageTitle)"
+        }
+    }
+
+    var symbol: String? {
+        switch kind {
+        case "assign": "person.badge.clock"
+        case "due": "calendar.badge.clock"
+        case "review_request": "checkmark.bubble"
+        case "review_decision": "checkmark.seal"
+        default: nil
         }
     }
 }
@@ -316,15 +334,16 @@ func reloadFeed(want: Int, limit: Int, fetch: (Int64?) async throws -> ActivityF
     return (feed, unread)
 }
 
-/// `t<thread>` opens that design thread, `c<id>` the page comments; anything else opens the page.
+/// `t<thread>` opens that design thread, `c<id>` the page comments, `k<card>` a task card, `r<round>` the review;
+/// anything else opens the page.
 func refFragment(_ ref: String?) -> String? {
     guard let ref else { return nil }
-    let thread = ref.dropFirst()
-    // Same id rule as the design runtime, so nothing else can ride into the fragment.
-    if ref.hasPrefix("t"), (1...40).contains(thread.count),
-       thread.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "_.~:@+-".contains($0)) }) {
-        return "thread=" + thread
-    }
+    let id = ref.dropFirst()
+    // Same id rule as the live runtimes, so nothing else can ride into the fragment.
+    let validID = (1...40).contains(id.count) && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "_.~:@+-".contains($0)) }
+    if ref.hasPrefix("t"), validID { return "thread=" + id }
+    if ref.hasPrefix("k"), validID { return "card=" + id }
+    if ref.hasPrefix("r"), !id.isEmpty, id.allSatisfy({ $0.isASCII && $0.isNumber }) { return "review" }
     return ref.hasPrefix("c") ? "comments" : nil
 }
 

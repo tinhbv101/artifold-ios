@@ -98,7 +98,9 @@ private struct Row: View {
     var body: some View {
         HStack(spacing: 12) {
             let who = item.actorName.trimmingCharacters(in: .whitespaces)
-            Text((who.isEmpty ? "Ai đó" : who).prefix(1).uppercased())
+            Group {
+                if let symbol = item.symbol { Image(systemName: symbol) } else { Text((who.isEmpty ? "Ai đó" : who).prefix(1).uppercased()) }
+            }
                 .font(.subheadline.weight(.semibold))
                 .frame(width: 36, height: 36)
                 .background(item.read ? Color.sunk : Color.claysoft, in: Circle())

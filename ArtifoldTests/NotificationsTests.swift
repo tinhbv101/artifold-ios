@@ -164,6 +164,27 @@ final class NotificationsTests: XCTestCase {
         XCTAssertEqual(item("comment", actor: "  ").line, "Ai đó bình luận trong Plan")
     }
 
+    func testTaskAndReviewLinesAndIcons() {
+        XCTAssertEqual(item("assign").line, "Ann assigned you a task in Plan")
+        XCTAssertEqual(item("due", actor: "").line, "A task of yours is due soon in Plan")
+        XCTAssertEqual(item("review_request").line, "Ann asked you to review Plan")
+        XCTAssertEqual(item("review_decision").line, "Ann answered your review request on Plan")
+        XCTAssertEqual(item("assign", actor: " ").line, "Someone assigned you a task in Plan")
+        XCTAssertEqual(item("assign").symbol, "person.badge.clock")
+        XCTAssertEqual(item("due").symbol, "calendar.badge.clock")
+        XCTAssertEqual(item("review_request").symbol, "checkmark.bubble")
+        XCTAssertEqual(item("review_decision").symbol, "checkmark.seal")
+        XCTAssertNil(item("mention").symbol)
+    }
+
+    func testTaskAndReviewRefs() {
+        XCTAssertEqual(refFragment("kcard:1"), "card=card:1")
+        XCTAssertEqual(refFragment("r3"), "review")
+        XCTAssertNil(refFragment("k"))
+        XCTAssertNil(refFragment("ka#b"))
+        XCTAssertNil(refFragment("rx"))
+    }
+
     func testRefFragments() {
         XCTAssertEqual(refFragment("tabc"), "thread=abc")
         XCTAssertEqual(refFragment("ts2:x_y.z~@+-"), "thread=s2:x_y.z~@+-")

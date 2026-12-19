@@ -20,6 +20,7 @@ enum Theme: String, CaseIterable, Identifiable {
 final class AppModel {
     let api: APIClient
     let offline = OfflineStore.shared
+    let pending = PendingOpsStore.shared
     let isMock: Bool
     let isRunningTests = NSClassFromString("XCTestCase") != nil
     private(set) var user: User?
@@ -167,6 +168,7 @@ final class AppModel {
         pendingPage = nil
         ThumbnailCache.shared.clear()
         offline.clear()
+        pending.clear()
         if !isRunningTests {
             SharedStore.shared.widget = WidgetState()
             WidgetCenter.shared.reloadAllTimelines()

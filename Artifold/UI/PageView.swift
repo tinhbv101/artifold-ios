@@ -22,6 +22,14 @@ struct PageView: View {
     @State private var exportTask: Task<Void, Never>?
     @State private var commentsAsked = false
     @State private var offlineCopy: OfflineEntry?
+    @State private var sync: PageSync
+
+    init(id: String, fragment: String? = nil, onChange: @escaping () -> Void = {}) {
+        self.id = id
+        self.fragment = fragment
+        self.onChange = onChange
+        _sync = State(initialValue: PageSync(id: id, store: .shared, offline: .shared))
+    }
     private static let needsNetwork = "Needs a network connection"
 
     /// Phone landscape: the page gets the whole screen, without app bars.
@@ -33,10 +41,18 @@ struct PageView: View {
         Group {
             if let frameURL {
                 // In portrait the content ends above the bottom toolbar, so page-fixed bars stay visible.
-                ContentWebView(url: withFragment(frameURL, fragment), onLoaded: saveOffline).ignoresSafeArea(edges: compact ? .all : [])
+                ContentWebView(url: withFragment(frameURL, fragment), onLoaded: { wv in
+                    saveOffline(wv)
+                    sync.loaded(wv, url: frameURL)
+                }).ignoresSafeArea(edges: compact ? .all : [])
+                .overlay(alignment: .bottom) {
+                    if showWaiting(live: sync.live, waiting: sync.waiting) {
+                        Text(waitingLabel(sync.waiting)).font(.caption).foregroundStyle(.muted).padding(8).background(.paper, in: Capsule()).padding(6)
+                    }
+                }
             } else if let offlineCopy, let file = model.offline.find(offlineCopy.id) {
                 VStack(spacing: 0) {
-                    Text("Offline copy").font(.caption).foregroundStyle(.muted).padding(6)
+                    Text(offlineLabel(kind: offlineCopy.kind, waiting: sync.waiting)).font(.caption).foregroundStyle(.muted).padding(6)
                     OfflineWebView(file: file)
                 }
             } else if error == Self.needsNetwork {
@@ -49,14 +65,31 @@ struct PageView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.paper)
+        .overlay(alignment: .top) {
+            if let notice = sync.notice {
+                Text(notice).font(.caption).foregroundStyle(.ink).padding(8).background(.paper, in: Capsule()).padding(6)
+            }
+        }
         .navigationTitle(page?.title ?? offlineCopy?.title ?? "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { if let page { toolbar(page) } }
         .toolbar(compact ? .hidden : .automatic, for: .navigationBar, .bottomBar)
         .statusBarHidden(compact)
         .task { await load() }
-        .onDisappear { exportTask?.cancel() }
+        .task(id: page?.kind) {
+            guard let page, offlineEditKinds.contains(page.kind ?? "") else { return }
+            let s = sync
+            while !Task.isCancelled {
+                await s.tick(page: page)
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+        .onDisappear {
+            exportTask?.cancel()
+            if let page { Task { [sync] in await sync.tick(page: page) } }
+        }
         .onChange(of: scenePhase) { _, phase in
+            if phase != .active, let page { Task { [sync] in await sync.tick(page: page) } }
             if phase == .active, frameURL != nil,
                needsFreshFrame(kind: page?.kind, elapsed: Date().timeIntervalSince(loadedAt), refreshAfter: refreshAfter) {
                 Task { await refreshFrame() }
@@ -179,7 +212,10 @@ struct PageView: View {
                 if offlineCopy == nil { self.error = Self.needsNetwork }
                 return
             }
-            if case let APIError.server(status, _) = error, status == 403 || status == 404 { model.offline.remove(id) }
+            if case let APIError.server(status, _) = error, status == 403 || status == 404 {
+                model.offline.remove(id)
+                model.pending.save(id, .empty)
+            }
             self.error = error.localizedDescription
         }
     }
@@ -200,6 +236,74 @@ struct PageView: View {
             loadedAt = Date()
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+}
+
+@MainActor @Observable final class PageSync {
+    private let id: String
+    private let store: PendingOpsStore
+    private let offline: OfflineStore
+    private var edits: OfflineEdits
+    private var frame: URL?
+    private var web: WKWebView?
+    private var archived = false
+    private var sawOffline = false
+    private var busy = false
+    private(set) var waiting: Int
+    private(set) var live = false
+    private(set) var notice: String?
+
+    init(id: String, store: PendingOpsStore, offline: OfflineStore) {
+        self.id = id
+        self.store = store
+        self.offline = offline
+        let stored = store.load(id)
+        edits = OfflineEdits(stored: stored)
+        waiting = stored.count
+    }
+
+    func loaded(_ wv: WKWebView, url: URL) {
+        web = wv
+        guard url != frame else { return }
+        frame = url
+        edits = OfflineEdits(stored: store.load(id))
+        archived = false
+        waiting = edits.pending
+    }
+
+    func tick(page: Page) async {
+        guard !busy, let wv = web, let frame, sameDocument(wv.url, frame) else { return }
+        busy = true
+        defer { busy = false }
+        let status = parseSyncStatus(await evaluateString(wv, boundedJs(syncProbe, max: maxPendingChars)))
+        switch edits.step(status) {
+        case let .replay(ops):
+            if await evaluateString(wv, "String(\(replayScript(ops)))") != "true" { edits.replayFailed() }
+        case let .save(ops):
+            store.save(id, ops)
+        case .discard:
+            store.save(id, .empty)
+            notice = "Edits made offline were not saved: you can no longer edit this page."
+        case .none:
+            break
+        }
+        waiting = edits.pending
+        live = status?.live == true
+        if let status, status.known, !status.live { sawOffline = true }
+        if live, page.deletedAt == nil, !archived || (sawOffline && waiting == 0) {
+            archived = true
+            sawOffline = false
+            let offline = offline
+            wv.createWebArchiveData { result in
+                if case let .success(data) = result { offline.store(data, id: page.id, title: page.title, kind: page.kind) }
+            }
+        }
+    }
+
+    private func evaluateString(_ wv: WKWebView, _ script: String) async -> String? {
+        await withCheckedContinuation { c in
+            wv.evaluateJavaScript(script) { value, _ in c.resume(returning: value as? String) }
         }
     }
 }

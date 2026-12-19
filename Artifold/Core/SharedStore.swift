@@ -24,6 +24,8 @@ func kindSymbol(_ kind: String?) -> String {
     case "sheet": "tablecells"
     case "design": "paintbrush.pointed"
     case "doc": "doc.text"
+    case "tasks": "rectangle.split.3x1"
+    case "form": "list.bullet.rectangle"
     default: "doc.richtext"
     }
 }
