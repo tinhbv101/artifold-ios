@@ -7,7 +7,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
-        if !model.isRunningTests { UNUserNotificationCenter.current().delegate = self }
+        if !model.isRunningTests {
+            UNUserNotificationCenter.current().delegate = self
+            UNUserNotificationCenter.current().setNotificationCategories(quickCategories())
+        }
         return true
     }
 
@@ -25,7 +28,18 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        model.openFromPush(response.notification.request.content.userInfo)
+        let request = response.notification.request
+        let note = (response as? UNTextInputNotificationResponse)?.userText
+        guard let text = await quickActionResult(api: model.api, actionIdentifier: response.actionIdentifier,
+                                                 userInfo: request.content.userInfo, note: note) else {
+            model.openFromPush(request.content.userInfo)
+            return
+        }
+        let result = UNMutableNotificationContent()
+        result.title = request.content.title
+        result.body = text
+        result.userInfo = ["page_id": request.content.userInfo["page_id"] ?? "", "ref": request.content.userInfo["ref"] ?? ""]
+        try? await center.add(UNNotificationRequest(identifier: request.identifier, content: result, trigger: nil))
     }
 }
 
