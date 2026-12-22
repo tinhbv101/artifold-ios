@@ -12,6 +12,7 @@ struct PagesView: View {
     @State private var showNew = false
     @State private var showSettings = false
     @State private var path: [Route] = []
+    @State private var asked: RestoreQuestion?
 
     enum Route: Hashable { case page(PageRoute), activity }
 
@@ -111,7 +112,7 @@ struct PagesView: View {
                                 }
                             }
                     }
-                    .accessibilityLabel(model.unread > 0 ? "Hoạt động, \(model.unread) chưa đọc" : "Hoạt động")
+                    .accessibilityLabel(model.unread > 0 ? "Activity, \(model.unread) unread" : "Activity")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showNew = true } label: { Image(systemName: "plus") }
@@ -125,6 +126,7 @@ struct PagesView: View {
                 }
             }
             .sheet(isPresented: $showSettings) { SettingsView() }
+            .confirmRestore($asked) { q in restore(q.pageId, confirm: q.confirm) }
         }
     }
 
@@ -150,7 +152,18 @@ struct PagesView: View {
             }
         } else if page.role == .owner {
             Button("Restore", systemImage: "arrow.uturn.backward") {
-                run { _ = try await model.api.restore(id: page.id) }
+                restore(page.id)
+            }
+        }
+    }
+
+    private func restore(_ id: String, confirm: String? = nil) {
+        run {
+            do {
+                _ = try await model.api.restore(id: id, confirm: confirm)
+            } catch let e as APIError {
+                guard let q = RestoreQuestion(e, pageId: id) else { throw e }
+                asked = q
             }
         }
     }
@@ -186,6 +199,29 @@ struct PagesView: View {
         guard let tags = try? await model.api.tags(), let folders = try? await model.api.folders(),
               let views = try? await model.api.views() else { return }
         facets = Facets(tags: tags, folders: folders, views: views)
+    }
+}
+
+struct RestoreQuestion {
+    let pageId: String
+    let message: String
+    let confirm: String
+
+    init?(_ error: APIError, pageId: String) {
+        guard case let .accessGrows(_, _, confirm) = error else { return nil }
+        self.pageId = pageId
+        self.confirm = confirm
+        message = error.localizedDescription
+    }
+}
+
+extension View {
+    func confirmRestore(_ asked: Binding<RestoreQuestion?>, restore: @escaping (RestoreQuestion) -> Void) -> some View {
+        alert("Restore this page?", isPresented: Binding(get: { asked.wrappedValue != nil }, set: { if !$0 { asked.wrappedValue = nil } }),
+              presenting: asked.wrappedValue) { q in
+            Button("Cancel", role: .cancel) {}
+            Button("Restore") { restore(q) }
+        } message: { Text($0.message) }
     }
 }
 

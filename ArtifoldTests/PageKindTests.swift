@@ -51,6 +51,20 @@ final class PageKindTests: XCTestCase {
         XCTAssertEqual(kindSymbol("form"), "list.bullet.rectangle")
     }
 
+    func testDatabaseKind() throws {
+        XCTAssertEqual(try page(#","kind":"db""#).kindLabel, "Database")
+        XCTAssertTrue(pageKinds.contains { $0 == ("db", "Database") })
+        XCTAssertEqual(kindSymbol("db"), "cylinder.split.1x2")
+        XCTAssertNotNil(UIImage(systemName: kindSymbol("db")))
+    }
+
+    func testDashboardKind() throws {
+        XCTAssertEqual(try page(#","kind":"dashboard""#).kindLabel, "Dashboard")
+        XCTAssertTrue(pageKinds.contains { $0 == ("dashboard", "Dashboard") })
+        XCTAssertEqual(kindSymbol("dashboard"), "chart.bar")
+        XCTAssertNotNil(UIImage(systemName: kindSymbol("dashboard")))
+    }
+
     func testThumbRevKeysTheCache() throws {
         let p = try page(#","kind":"board","thumb_rev":1765360000"#)
         XCTAssertEqual(p.thumbRev, 1765360000)

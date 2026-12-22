@@ -155,13 +155,13 @@ final class NotificationsTests: XCTestCase {
                        ["platform": "apns_sandbox", "token": "ab01"])
     }
 
-    func testVietnameseLinePerKind() {
-        XCTAssertEqual(item("mention").line, "Ann nhắc bạn trong Plan")
-        XCTAssertEqual(item("reply").line, "Ann trả lời bình luận trong Plan")
-        XCTAssertEqual(item("comment").line, "Ann bình luận trong Plan")
-        XCTAssertEqual(item("share").line, "Ann chia sẻ Plan với bạn")
-        XCTAssertEqual(item("mention", actor: "").line, "Ai đó nhắc bạn trong Plan")
-        XCTAssertEqual(item("comment", actor: "  ").line, "Ai đó bình luận trong Plan")
+    func testCommentAndShareLines() {
+        XCTAssertEqual(item("mention").line, "Ann mentioned you in Plan")
+        XCTAssertEqual(item("reply").line, "Ann replied to a comment in Plan")
+        XCTAssertEqual(item("comment").line, "Ann commented in Plan")
+        XCTAssertEqual(item("share").line, "Ann shared Plan with you")
+        XCTAssertEqual(item("mention", actor: "").line, "Someone mentioned you in Plan")
+        XCTAssertEqual(item("comment", actor: "  ").line, "Someone commented in Plan")
     }
 
     func testTaskAndReviewLinesAndIcons() {
@@ -175,6 +175,36 @@ final class NotificationsTests: XCTestCase {
         XCTAssertEqual(item("review_request").symbol, "checkmark.bubble")
         XCTAssertEqual(item("review_decision").symbol, "checkmark.seal")
         XCTAssertNil(item("mention").symbol)
+    }
+
+    func testNewerKindsHaveEnglishLinesAndIcons() {
+        XCTAssertEqual(item("suggest").line, "Ann suggested an edit in Plan")
+        XCTAssertEqual(item("version", ref: "v3").line, "Ann published a new version of Plan")
+        XCTAssertEqual(item("audience").line, "Ann widened access on the parent page, so more people can open Plan")
+        XCTAssertEqual(item("retention", ref: "2027-01-05").line,
+                       "Plan moves to the trash on 2027-01-05 because it has not been edited for a long time")
+        XCTAssertEqual(item("automation", ref: "aCard is late").line, "Automation: Card is late \u{2014} Plan")
+        let paused = ActivityItem(id: 1, kind: "automation", pageId: "p1", pageTitle: "", actorName: "Ann", ref: "pRule paused",
+                                  createdAt: Date(timeIntervalSince1970: 0), read: false)
+        XCTAssertEqual(paused.line, "Automation: Rule paused")
+        for kind in ["suggest", "version", "audience", "retention", "automation"] {
+            XCTAssertNotNil(item(kind).symbol.flatMap { UIImage(systemName: $0) }, kind)
+        }
+    }
+
+    func testSnoozeAndWatchRequests() async throws {
+        stub([(200, #"{"unread":2,"snoozed_until":"2026-12-23T08:00:00Z"}"#), (200, #"{"mode":"mute"}"#)])
+        try await api.snooze(7, .tomorrow)
+        XCTAssertEqual(seen[0].httpMethod, "POST")
+        XCTAssertEqual(seen[0].url?.path, "/api/v1/notifications/snooze")
+        let sent = try JSONSerialization.jsonObject(with: Data(bodies[0].utf8)) as? NSDictionary
+        XCTAssertEqual(sent, ["id": 7, "preset": "tomorrow"])
+        try await api.setWatch(pageId: "p1", .mute)
+        XCTAssertEqual(seen[1].httpMethod, "PUT")
+        XCTAssertEqual(seen[1].url?.path, "/api/v1/pages/p1/watch")
+        XCTAssertEqual(bodies[1], #"{"mode":"mute"}"#)
+        XCTAssertEqual(Snooze.allCases.map(\.rawValue), ["1h", "tomorrow", "next_week"])
+        XCTAssertEqual(Watch.allCases.map(\.rawValue), ["watch", "mute", "default"])
     }
 
     func testTaskAndReviewRefs() {

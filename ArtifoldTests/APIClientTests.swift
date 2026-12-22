@@ -51,6 +51,44 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual(items, [URLQueryItem(name: "tab", value: "shared"), URLQueryItem(name: "q", value: "q 4")])
     }
 
+    func testPageDetailSaysWhetherTheFrameIsAShell() async throws {
+        let json = """
+        {"id":"p1","title":"T","version":2,"owner":{"email":"a@x.io","name":"An"},"role":"editor","kind":"doc",
+         "visibility":"private","pinned":false,"deleted_at":null,"updated_at":"2026-12-07T08:30:00Z",
+         "thumb_url":null,"frame_url":"https://c.test/t/zz/index.html","refresh_after_ms":600000
+        """
+        let url = URL(string: "https://c.test/t/zz/index.html")!
+        stub(200, json + "}")
+        let older = try await api.page(id: "p1")
+        XCTAssertEqual(older.frame, PageFrame(url: url, version: 2, kind: "doc", shell: false))
+        stub(200, json + #","shell":true}"#)
+        let newer = try await api.page(id: "p1")
+        XCTAssertEqual(newer.frame, PageFrame(url: url, version: 2, kind: "doc", shell: true))
+    }
+
+    func testRestoreThatWidensAccessAsksThenConfirmsWithTheServersValue() async throws {
+        stub(409, #"{"error":"x","added_users":3,"added_pages":2,"confirm":"h4sh"}"#)
+        do {
+            _ = try await api.restore(id: "p1")
+            XCTFail("expected a question")
+        } catch let e as APIError {
+            XCTAssertEqual(e, .accessGrows(users: 3, pages: 2, confirm: "h4sh"))
+            XCTAssertEqual(e.errorDescription, "Restoring gives 3 people new or higher access, on 2 pages.")
+        }
+        XCTAssertEqual(APIError.accessGrows(users: 1, pages: 1, confirm: "h").errorDescription,
+                       "Restoring gives 1 person new or higher access, on 1 page.")
+        XCTAssertTrue(StubURLProtocol.body(of: seen[0]).isEmpty)
+        do { _ = try await api.restore(id: "p1", confirm: "h4sh") } catch {}
+        XCTAssertEqual(String(decoding: StubURLProtocol.body(of: seen[1]), as: UTF8.self), #"{"confirm":"h4sh"}"#)
+        stub(409, #"{"error":"page changed","current_version":4}"#)
+        do {
+            _ = try await api.restore(id: "p1")
+            XCTFail("expected a conflict")
+        } catch let e as APIError {
+            guard case .server(status: 409, _) = e else { return XCTFail("\(e)") }
+        }
+    }
+
     func testPageDetailDecodesFlattenedFrameURL() async throws {
         stub(200, """
         {"id":"p1","title":"T","version":2,"owner":{"email":"a@x.io","name":"An"},"role":"editor",

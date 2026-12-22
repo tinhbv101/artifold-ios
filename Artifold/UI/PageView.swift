@@ -12,7 +12,7 @@ struct PageView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var page: Page?
-    @State private var frameURL: URL?
+    @State private var frame: PageFrame?
     @State private var loadedAt = Date()
     @State private var refreshAfter: TimeInterval = 600
     @State private var error: String?
@@ -23,6 +23,7 @@ struct PageView: View {
     @State private var commentsAsked = false
     @State private var offlineCopy: OfflineEntry?
     @State private var sync: PageSync
+    @State private var asked: RestoreQuestion?
 
     init(id: String, fragment: String? = nil, onChange: @escaping () -> Void = {}) {
         self.id = id
@@ -39,11 +40,11 @@ struct PageView: View {
 
     var body: some View {
         Group {
-            if let frameURL {
+            if let frame {
                 // In portrait the content ends above the bottom toolbar, so page-fixed bars stay visible.
-                ContentWebView(url: withFragment(frameURL, fragment), onLoaded: { wv in
+                ContentWebView(url: withFragment(frame.url, fragment), onLoaded: { wv in
                     saveOffline(wv)
-                    sync.loaded(wv, url: frameURL)
+                    sync.loaded(wv, frame: frame)
                 }).ignoresSafeArea(edges: compact ? .all : [])
                 .overlay(alignment: .bottom) {
                     if showWaiting(live: sync.live, waiting: sync.waiting) {
@@ -66,8 +67,17 @@ struct PageView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.paper)
         .overlay(alignment: .top) {
-            if let notice = sync.notice {
-                Text(notice).font(.caption).foregroundStyle(.ink).padding(8).background(.paper, in: Capsule()).padding(6)
+            VStack(spacing: 0) {
+                ForEach([sync.notice, sync.unstored ? unstoredNotice : nil].compactMap { $0 }, id: \.self) { notice in
+                    Text(notice).font(.caption).foregroundStyle(.ink).padding(8).background(.paper, in: Capsule()).padding(6)
+                }
+                if sync.held > 0 {
+                    HStack {
+                        Text(heldLabel(sync.held)).font(.caption).foregroundStyle(.ink)
+                        Button("Discard") { sync.discardHeld() }.font(.caption.weight(.semibold))
+                    }
+                    .padding(8).background(.paper, in: Capsule()).padding(6)
+                }
             }
         }
         .navigationTitle(page?.title ?? offlineCopy?.title ?? "")
@@ -76,8 +86,8 @@ struct PageView: View {
         .toolbar(compact ? .hidden : .automatic, for: .navigationBar, .bottomBar)
         .statusBarHidden(compact)
         .task { await load() }
-        .task(id: page?.kind) {
-            guard let page, offlineEditKinds.contains(page.kind ?? "") else { return }
+        .task(id: frame?.kind) {
+            guard let page, frame?.syncs == true else { return }
             let s = sync
             while !Task.isCancelled {
                 await s.tick(page: page)
@@ -90,8 +100,8 @@ struct PageView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active, let page { Task { [sync] in await sync.tick(page: page) } }
-            if phase == .active, frameURL != nil,
-               needsFreshFrame(kind: page?.kind, elapsed: Date().timeIntervalSince(loadedAt), refreshAfter: refreshAfter) {
+            if phase == .active, let frame,
+               needsFreshFrame(kind: frame.kind, elapsed: Date().timeIntervalSince(loadedAt), refreshAfter: refreshAfter) {
                 Task { await refreshFrame() }
             }
         }
@@ -105,6 +115,7 @@ struct PageView: View {
                 }
             }
         }
+        .confirmRestore($asked) { restore(confirm: $0.confirm) }
         .alert("Rename page", isPresented: $renaming) {
             TextField("Title", text: $newTitle)
             Button("Cancel", role: .cancel) {}
@@ -159,7 +170,7 @@ struct PageView: View {
                         }
                     } else {
                         Button("Restore", systemImage: "arrow.uturn.backward") {
-                            act { _ = try await model.api.restore(id: id); onChange(); await load() }
+                            restore()
                         }
                     }
                 }
@@ -192,29 +203,44 @@ struct PageView: View {
         }
     }
 
+    private func restore(confirm: String? = nil) {
+        act {
+            do {
+                _ = try await model.api.restore(id: id, confirm: confirm)
+                onChange()
+                await load()
+            } catch let e as APIError {
+                guard let q = RestoreQuestion(e, pageId: id) else { throw e }
+                asked = q
+            }
+        }
+    }
+
+    private func show(_ d: PageDetail) {
+        frame = d.frame
+        refreshAfter = TimeInterval(d.refreshAfterMs) / 1000
+        loadedAt = Date()
+    }
+
     private func load() async {
         do {
             let d = try await model.api.page(id: id)
             if page == nil { model.markPageRead(id) }
             // Each fetch signs a new URL; reload only for a new version so pin/rename keep the reader's place.
-            if frameURL == nil || d.page.version != page?.version {
-                frameURL = d.frameUrl
-                refreshAfter = TimeInterval(d.refreshAfterMs) / 1000
-                loadedAt = Date()
-            }
+            if d.page.version != frame?.version { show(d) }
             page = d.page
             offlineCopy = nil
             // Once, after `page` is set: the sheet body needs it, and returning must not reopen it.
             if fragment == "comments", !commentsAsked { commentsAsked = true; sheet = .comments }
         } catch {
-            if isNetworkFailure(error), frameURL == nil {
+            if isNetworkFailure(error), frame == nil {
                 offlineCopy = model.offline.entries().first { $0.id == id }
                 if offlineCopy == nil { self.error = Self.needsNetwork }
                 return
             }
             if case let APIError.server(status, _) = error, status == 403 || status == 404 {
                 model.offline.remove(id)
-                model.pending.save(id, .empty)
+                model.pending.save(id, [])
             }
             self.error = error.localizedDescription
         }
@@ -230,10 +256,9 @@ struct PageView: View {
 
     private func refreshFrame() async {
         do {
-            let f = try await model.api.frameURL(id: id)
-            frameURL = f.url
-            refreshAfter = TimeInterval(f.refreshAfterMs) / 1000
-            loadedAt = Date()
+            let d = try await model.api.page(id: id)
+            show(d)
+            page = d.page
         } catch {
             self.error = error.localizedDescription
         }
@@ -244,13 +269,16 @@ struct PageView: View {
     private let id: String
     private let store: PendingOpsStore
     private let offline: OfflineStore
-    private var edits: OfflineEdits
-    private var frame: URL?
+    private var edits: OfflineEdits?
+    private var frame: PageFrame?
     private var web: WKWebView?
     private var archived = false
     private var sawOffline = false
     private var busy = false
     private(set) var waiting: Int
+    private(set) var held = 0
+    private(set) var unstored = false
+    private var saveFailed = false
     private(set) var live = false
     private(set) var notice: String?
 
@@ -258,36 +286,59 @@ struct PageView: View {
         self.id = id
         self.store = store
         self.offline = offline
-        let stored = store.load(id)
-        edits = OfflineEdits(stored: stored)
-        waiting = stored.count
+        waiting = waitingEdits(store.load(id))
     }
 
-    func loaded(_ wv: WKWebView, url: URL) {
+    func loaded(_ wv: WKWebView, frame shown: PageFrame) {
         web = wv
-        guard url != frame else { return }
-        frame = url
-        edits = OfflineEdits(stored: store.load(id))
+        guard shown != frame, sameDocument(wv.url, shown.url) else { return }
+        let opened = OfflineEdits(frame: shown, all: store.load(id))
+        frame = shown
+        edits = opened
         archived = false
-        waiting = edits.pending
+        waiting = opened.pending
+        held = opened.held
+    }
+
+    func discardHeld() {
+        guard let edits else { return }
+        edits.discardHeld()
+        held = 0
+        keep(edits)
+    }
+
+    private func keep(_ edits: OfflineEdits) {
+        saveFailed = !store.save(id, edits.toStore())
+        unstored = saveFailed
     }
 
     func tick(page: Page) async {
-        guard !busy, let wv = web, let frame, sameDocument(wv.url, frame) else { return }
+        guard !busy, let wv = web, let frame, frame.syncs, let edits, sameDocument(wv.url, frame.url) else { return }
         busy = true
         defer { busy = false }
-        let status = parseSyncStatus(await evaluateString(wv, boundedJs(syncProbe, max: maxPendingChars)))
+        let raw = await evaluate(wv, boundedJs(syncProbe(frame.url), max: maxPendingChars))
+        let status = parseSyncStatus(raw as? String)
+        guard self.frame == frame else { return }
+        unstored = saveFailed || raw as? Bool == false
+        if edits.undecided, let status, status.known, status.live {
+            let records = await evaluate(wv, boundedJs(recordProbe(frame.url, edits.toCheck()), max: maxPendingChars))
+            guard self.frame == frame, let records, !(records is NSNull) else { return }
+            edits.checked(records as? String)
+            keep(edits)
+            held = edits.held
+        }
         switch edits.step(status) {
         case let .replay(ops):
-            if await evaluateString(wv, "String(\(replayScript(ops)))") != "true" { edits.replayFailed() }
-        case let .save(ops):
-            store.save(id, ops)
+            if await evaluateString(wv, "String(\(replayScript(ops, url: frame.url)))") != "true" { edits.replayFailed() }
+        case .save:
+            keep(edits)
         case .discard:
-            store.save(id, .empty)
-            notice = "Edits made offline were not saved: you can no longer edit this page."
+            keep(edits)
+            notice = "Some edits may not have been saved: you can no longer edit this page."
         case .none:
             break
         }
+        guard self.frame == frame else { return }
         waiting = edits.pending
         live = status?.live == true
         if let status, status.known, !status.live { sawOffline = true }
@@ -302,8 +353,12 @@ struct PageView: View {
     }
 
     private func evaluateString(_ wv: WKWebView, _ script: String) async -> String? {
+        await evaluate(wv, script) as? String
+    }
+
+    private func evaluate(_ wv: WKWebView, _ script: String) async -> Any? {
         await withCheckedContinuation { c in
-            wv.evaluateJavaScript(script) { value, _ in c.resume(returning: value as? String) }
+            wv.evaluateJavaScript(script) { value, _ in c.resume(returning: value) }
         }
     }
 }

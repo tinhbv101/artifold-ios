@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import Artifold
 
@@ -115,6 +116,12 @@ final class OfflineEditsTests: XCTestCase {
         parseSyncStatus(#"{"known":true,"live":\#(live),"edit":\#(edit),"ops":[\#(o.joined(separator: ","))]}"#)
     }
 
+    private let url = URL(string: "https://c.example.test/t/tok1/index.html")!
+    private var frame: PageFrame { PageFrame(url: url, version: 3, kind: "doc", shell: true) }
+    private func edits(_ stored: PendingOps) -> OfflineEdits {
+        OfflineEdits(frame: frame, all: [PendingEdits(ops: stored, version: 3, kind: "doc", shell: true)])
+    }
+
     func testParsesStatusAndRejectsJunk() {
         let s = status(live: true, edit: true, op2)
         XCTAssertEqual(s?.live, true)
@@ -127,7 +134,7 @@ final class OfflineEditsTests: XCTestCase {
     }
 
     func testWaitsForHelloThenReplaysStoredOpsOnce() {
-        let e = OfflineEdits(stored: ops(op1, op2))
+        let e = edits(ops(op1, op2))
         XCTAssertEqual(e.step(nil), .none)
         XCTAssertEqual(e.step(status(live: false, edit: false)), .none)
         XCTAssertEqual(e.pending, 2)
@@ -139,7 +146,7 @@ final class OfflineEditsTests: XCTestCase {
     }
 
     func testFailedReplayIsRetried() {
-        let e = OfflineEdits(stored: ops(op2))
+        let e = edits(ops(op2))
         XCTAssertEqual(e.step(status(live: true, edit: true)), .replay(ops(op2)))
         e.replayFailed()
         XCTAssertEqual(e.pending, 1)
@@ -147,7 +154,7 @@ final class OfflineEditsTests: XCTestCase {
     }
 
     func testOfflineEditsAreMirroredAndKeptWhenRightsVanish() {
-        let e = OfflineEdits(stored: .empty)
+        let e = edits(.empty)
         XCTAssertEqual(e.step(status(live: true, edit: true)), .none)
         XCTAssertEqual(e.step(status(live: false, edit: true, op2)), .save(ops(op2)))
         XCTAssertEqual(e.step(status(live: false, edit: false)), .none)
@@ -155,12 +162,12 @@ final class OfflineEditsTests: XCTestCase {
     }
 
     func testViewOnlyHelloDiscardsStoredOps() {
-        XCTAssertEqual(OfflineEdits(stored: ops(op2)).step(status(live: true, edit: false)), .discard)
-        XCTAssertEqual(OfflineEdits(stored: .empty).step(status(live: true, edit: false)), .none)
+        XCTAssertEqual(edits(ops(op2)).step(status(live: true, edit: false)), .discard)
+        XCTAssertEqual(edits(.empty).step(status(live: true, edit: false)), .none)
     }
 
     func testReplayScriptDropsIfSeq() {
-        let js = replayScript(ops(op1))
+        let js = replayScript(ops(op1), url: url)
         XCTAssertTrue(js.contains(#""text":"hi""#))
         XCTAssertFalse(js.contains("if_seq"))
     }
@@ -186,17 +193,226 @@ final class OfflineEditsTests: XCTestCase {
     func testStoreKeepsOpsPerPageAndCapsSize() {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let store = PendingOpsStore(dir: dir, maxChars: 200)
-        store.save("p1", ops(op1, op2))
-        XCTAssertEqual(store.load("p1"), ops(op1, op2))
-        XCTAssertEqual(store.load("p2").count, 0)
-        store.save("p1", PendingOps(json: Data(("[" + Array(repeating: op2, count: 10).joined(separator: ",") + "]").utf8))!)
-        XCTAssertEqual(store.load("p1"), ops(op1, op2))
-        store.save("p1", .empty)
-        XCTAssertEqual(store.load("p1").count, 0)
-        store.save("p2", ops(op2))
+        let store = PendingOpsStore(dir: dir, maxChars: 300)
+        let doc = [PendingEdits(ops: ops(op1, op2), version: 3, kind: "doc", shell: true)]
+        store.save("p1", doc)
+        XCTAssertEqual(store.load("p1"), doc)
+        XCTAssertEqual(store.load("p2"), [])
+        let many = PendingOps(json: Data(("[" + Array(repeating: op2, count: 10).joined(separator: ",") + "]").utf8))!
+        store.save("p1", [PendingEdits(ops: many, version: 3, kind: "doc", shell: true)])
+        XCTAssertEqual(store.load("p1"), doc)
+        store.save("p1", [])
+        XCTAssertEqual(store.load("p1"), [])
+        store.save("p2", doc)
         store.clear()
-        XCTAssertEqual(store.load("p2").count, 0)
+        XCTAssertEqual(store.load("p2"), [])
+    }
+
+    private func oldFile(_ dir: URL, _ id: String) -> URL {
+        dir.appendingPathComponent(SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined() + ".json")
+    }
+
+    func testAnOldFileShapedLikeANewOneIsNeverTrusted() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let forged = #"{"ops":[\#(op2)],"version":1,"kind":"doc","shell":true}"#
+        try Data("[\(forged)]".utf8).write(to: oldFile(dir, "p1"))
+        let stored = PendingOpsStore(dir: dir).load("p1")
+        XCTAssertEqual(stored, [PendingEdits(ops: ops(forged))])
+        XCTAssertEqual(waitingEdits(stored), 0)
+    }
+
+    func testEditsStoredByOlderAppsLoadWithoutAnOrigin() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = PendingOpsStore(dir: dir)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data("[\(op1),\(op2)]".utf8).write(to: oldFile(dir, "p1"))
+        let old = PendingEdits(ops: ops(op1, op2))
+        XCTAssertEqual(store.load("p1"), [old])
+        XCTAssertTrue(OfflineEdits(frame: frame, all: store.load("p1")).undecided)
+        let mine = PendingEdits(ops: ops(op2), version: 3, kind: "doc", shell: true)
+        XCTAssertTrue(store.save("p1", [old, mine]))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldFile(dir, "p1").path))
+        XCTAssertEqual(store.load("p1"), [old, mine])
+        try Data("[\(op1)]".utf8).write(to: oldFile(dir, "p1"))
+        XCTAssertTrue(store.save("p1", []))
+        XCTAssertEqual(store.load("p1"), [])
+    }
+
+    private func many(_ n: Int) -> PendingOps {
+        PendingOps(json: Data(("[" + Array(repeating: op2, count: n).joined(separator: ",") + "]").utf8))!
+    }
+
+    func testUntrustedEditsHaveTheirOwnLimitAndNeverDisplaceShellEdits() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = PendingOpsStore(dir: dir, maxChars: 300, maxHeldChars: 200)
+        let early = PendingEdits(ops: ops(op2), version: 1, kind: "doc")
+        let junk = PendingEdits(ops: many(50), version: 2, kind: "doc")
+        let mine = PendingEdits(ops: ops(op1, op2), version: 3, kind: "doc", shell: true)
+        XCTAssertFalse(store.save("p1", [early, junk, mine]))
+        XCTAssertEqual(store.load("p1"), [early, mine])
+        XCTAssertTrue(store.save("p1", [early, mine]))
+        XCTAssertFalse(store.save("p1", [early, PendingEdits(ops: many(10), version: 3, kind: "doc", shell: true)]))
+        XCTAssertEqual(store.load("p1"), [early, mine])
+    }
+
+    func testAFailedWriteIsReported() throws {
+        let blocked = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("x".utf8).write(to: blocked)
+        defer { try? FileManager.default.removeItem(at: blocked) }
+        let store = PendingOpsStore(dir: blocked.appendingPathComponent("dir"))
+        XCTAssertFalse(store.save("p1", [PendingEdits(ops: ops(op2), version: 3, kind: "doc", shell: true)]))
+    }
+
+    private func heldAfter(_ record: String, _ o: [String], coll: String = "blocks", line: UInt = #line) -> Int {
+        let made = PendingOps(json: Data("[\(o.joined(separator: ","))]".utf8))!
+        let e = OfflineEdits(frame: frame, all: [PendingEdits(ops: made)])
+        XCTAssertEqual(e.toCheck(), [RecordKey(coll: coll, id: "r")], line: line)
+        XCTAssertEqual(e.held, 0, line: line)
+        e.checked("[\(record)]")
+        XCTAssertFalse(e.undecided, line: line)
+        XCTAssertEqual(e.toStore().reduce(0) { $0 + $1.ops.count }, e.held, line: line)
+        return e.held
+    }
+
+    func testEditsThePageAlreadyHasAreForgottenSilently() {
+        let set = #"{"op":"set","coll":"blocks","id":"r","data":{"a":1,"b":[1,{"c":"x"}]}}"#
+        let patch = #"{"op":"patch","coll":"blocks","id":"r","fields":{"a":2,"z":null}}"#
+        let delete = #"{"op":"delete","coll":"blocks","id":"r"}"#
+        XCTAssertEqual(heldAfter(#"{"b":[1,{"c":"x"}],"a":1}"#, [set]), 0)
+        XCTAssertEqual(heldAfter(#"{"a":1}"#, [set]), 1)
+        XCTAssertEqual(heldAfter("null", [set]), 1)
+        XCTAssertEqual(heldAfter(#"{"a":2,"other":true}"#, [patch]), 0)
+        XCTAssertEqual(heldAfter(#"{"a":1}"#, [patch]), 1)
+        XCTAssertEqual(heldAfter(#"{"a":2,"z":3}"#, [patch]), 1)
+        XCTAssertEqual(heldAfter("null", [patch]), 1)
+        XCTAssertEqual(heldAfter("null", [delete]), 0)
+        XCTAssertEqual(heldAfter(#"{"a":1}"#, [delete]), 1)
+        XCTAssertEqual(heldAfter(#"{"a":2,"b":[1,{"c":"x"}]}"#, [set, patch]), 0)
+        XCTAssertEqual(heldAfter("null", [set, patch, delete]), 0)
+        XCTAssertEqual(heldAfter(#"{"a":true}"#, [#"{"op":"set","coll":"blocks","id":"r","data":{"a":1}}"#]), 1)
+    }
+
+    func testAuthorAndTimeTheServerSetsOnCommentsDoNotCount() {
+        let set = #"{"op":"set","coll":"comments","id":"r","data":{"text":"hi","by":"","uid":0,"at":5}}"#
+        XCTAssertEqual(heldAfter(#"{"text":"hi","by":"Ann","uid":7,"at":9}"#, [set], coll: "comments"), 0)
+        XCTAssertEqual(heldAfter(#"{"text":"no","by":"Ann","uid":7,"at":9}"#, [set], coll: "comments"), 1)
+        XCTAssertEqual(heldAfter(#"{"a":1,"at":9}"#, [#"{"op":"set","coll":"blocks","id":"r","data":{"a":1}}"#]), 1)
+    }
+
+    func testLaterEditsOfARecordDecideAndOnlyMissingOnesStay() {
+        let one = PendingEdits(ops: ops(#"{"op":"patch","coll":"blocks","id":"r","fields":{"a":1}}"#, op2), version: 1, kind: "doc")
+        let two = PendingEdits(ops: ops(#"{"op":"patch","coll":"blocks","id":"r","fields":{"a":2}}"#), version: 2, kind: "doc")
+        let e = OfflineEdits(frame: frame, all: [one, two])
+        XCTAssertEqual(e.toCheck(), [RecordKey(coll: "blocks", id: "r"), RecordKey(coll: "cells", id: "c1")])
+        e.checked(#"[{"a":2},null]"#)
+        XCTAssertEqual(e.toStore(), [PendingEdits(ops: ops(op2), version: 1, kind: "doc")])
+        XCTAssertEqual(e.held, 1)
+    }
+
+    func testEditsThatCannotBeComparedAreReportedAtOnce() {
+        let other = OfflineEdits(frame: frame, all: [PendingEdits(ops: ops(op2), version: 1, kind: "sheet", shell: true)])
+        XCTAssertEqual(other.held, 1)
+        XCTAssertFalse(other.undecided)
+        let board = OfflineEdits(frame: PageFrame(url: url, version: 4, kind: "board", shell: true), all: [PendingEdits(ops: ops(op2))])
+        XCTAssertEqual(board.held, 1)
+        XCTAssertFalse(board.undecided)
+        let junk = OfflineEdits(frame: frame, all: [PendingEdits(ops: ops(#"{"ops":[],"shell":true}"#))])
+        junk.checked("[null]")
+        XCTAssertEqual(junk.held, 1)
+    }
+
+    private var honest: PendingEdits { PendingEdits(ops: ops(op1, op2), version: 3, kind: "doc", shell: true) }
+    private var scriptedLater: PageFrame { PageFrame(url: url, version: 4, kind: "doc", shell: false) }
+
+    func testAScriptedVersionCannotSwallowEditsByReportingAnEmptyOutbox() {
+        let e = OfflineEdits(frame: scriptedLater, all: [honest])
+        XCTAssertEqual(e.held, 2)
+        XCTAssertEqual(e.pending, 0)
+        XCTAssertEqual(e.step(status(live: true, edit: true)), .none)
+        XCTAssertEqual(e.step(status(live: true, edit: true)), .none)
+        XCTAssertEqual(e.step(status(live: true, edit: true, op2)), .save(ops(op2)))
+        XCTAssertEqual(e.step(status(live: true, edit: true)), .save(.empty))
+        XCTAssertEqual(e.toStore(), [honest])
+        XCTAssertEqual(OfflineEdits(frame: scriptedLater, all: [honest]).step(status(live: true, edit: false)), .none)
+        let next = OfflineEdits(frame: PageFrame(url: url, version: 5, kind: "doc", shell: true), all: e.toStore())
+        XCTAssertEqual(next.step(status(live: true, edit: true)), .replay(ops(op1, op2)))
+    }
+
+    func testAScriptedVersionCannotSwallowEditsByReportingFalseRecords() {
+        let old = PendingEdits(ops: ops(op2))
+        let e = OfflineEdits(frame: scriptedLater, all: [old, honest])
+        XCTAssertFalse(e.undecided)
+        XCTAssertEqual(e.toCheck(), [])
+        e.checked(#"[{"v":"2"},{"text":"hi"}]"#)
+        XCTAssertEqual(e.held, 3)
+        XCTAssertEqual(e.toStore(), [old, honest])
+    }
+
+    func testRecordProbeNamesOnlyTheRecords() {
+        let js = recordProbe(url, [RecordKey(coll: "blocks", id: "b\"1")])
+        XCTAssertTrue(js.contains(#"[["blocks","b\"1"]]"#))
+        XCTAssertTrue(js.contains(#"if (location.pathname !== "/t/tok1/index.html") return null;"#))
+    }
+
+    func testEditsFromAShellVersionReplayInALaterVersionOfTheSameKind() {
+        let later = PageFrame(url: url, version: 4, kind: "doc", shell: true)
+        let e = OfflineEdits(frame: later, all: [PendingEdits(ops: ops(op2), version: 3, kind: "doc", shell: true)])
+        XCTAssertEqual(e.held, 0)
+        XCTAssertEqual(e.step(status(live: true, edit: true)), .replay(ops(op2)))
+    }
+
+    func testOtherEditsAreHeldAndNeverReplayed() {
+        let made = [
+            PendingEdits(ops: ops(op2), version: 3, kind: "doc", shell: false),
+            PendingEdits(ops: ops(op1, op2), version: 2, kind: "sheet", shell: true),
+            PendingEdits(ops: ops(op2)),
+        ]
+        let e = OfflineEdits(frame: frame, all: made)
+        XCTAssertEqual(e.held, 2)
+        e.checked(nil)
+        XCTAssertEqual(e.held, 4)
+        XCTAssertEqual(e.pending, 0)
+        XCTAssertEqual(e.step(status(live: true, edit: true)), .none)
+        XCTAssertEqual(e.step(status(live: false, edit: true, op1)), .save(ops(op1)))
+        let mine = PendingEdits(ops: ops(op1), version: 3, kind: "doc", shell: true)
+        XCTAssertEqual(e.toStore(), made + [mine])
+        e.discardHeld()
+        XCTAssertEqual(e.held, 0)
+        XCTAssertEqual(e.toStore(), [mine])
+    }
+
+    func testEditsMadeInAScriptedVersionKeepThatMark() {
+        let scripted = PageFrame(url: url, version: 3, kind: "doc", shell: false)
+        let e = OfflineEdits(frame: scripted, all: [])
+        _ = e.step(status(live: true, edit: true))
+        _ = e.step(status(live: false, edit: true, op2))
+        XCTAssertEqual(e.toStore(), [PendingEdits(ops: ops(op2), version: 3, kind: "doc", shell: false)])
+        XCTAssertTrue(OfflineEdits(frame: frame, all: e.toStore()).undecided)
+        XCTAssertEqual(OfflineEdits(frame: scripted, all: e.toStore()).held, 1)
+    }
+
+    func testOnlyRestorableEditsCountAsWaiting() {
+        XCTAssertEqual(waitingEdits([PendingEdits(ops: ops(op1, op2)), PendingEdits(ops: ops(op2), version: 3, kind: "doc", shell: true)]), 1)
+        XCTAssertEqual(heldLabel(1), "1 edit from an earlier visit may not have been saved.")
+        XCTAssertEqual(heldLabel(3), "3 edits from an earlier visit may not have been saved.")
+    }
+
+    func testScriptsRefuseAnyDocumentButTheLoadedOne() {
+        let guardJs = #"if (location.pathname !== "/t/tok1/index.html") return "#
+        let opened = URL(string: url.absoluteString + "#card=x")!
+        XCTAssertTrue(syncProbe(opened).contains(guardJs + "null;"))
+        XCTAssertTrue(replayScript(ops(op2), url: opened).contains(guardJs + "false;"))
+    }
+
+    func testOnlyDocsAndSheetsSync() {
+        XCTAssertTrue(PageFrame(url: url, version: 1, kind: "sheet", shell: false).syncs)
+        for kind in ["board", "design", "tasks", "form", "db", "dashboard", nil] {
+            XCTAssertFalse(PageFrame(url: url, version: 1, kind: kind, shell: true).syncs)
+        }
     }
 
     func testOfflineEntryKeepsKindAndReadsOldIndex() throws {

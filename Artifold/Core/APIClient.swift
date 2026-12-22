@@ -4,12 +4,15 @@ enum APIError: Error, Equatable, LocalizedError {
     case unauthorized
     case server(status: Int, message: String)
     case tooLarge
+    case accessGrows(users: Int, pages: Int, confirm: String)
 
     var errorDescription: String? {
         switch self {
         case .unauthorized: "Your session has ended. Please sign in again."
         case .tooLarge: "The file is larger than 50 MB."
         case let .server(_, message): message
+        case let .accessGrows(users, pages, _):
+            "Restoring gives \(users) \(users == 1 ? "person" : "people") new or higher access, on \(pages) \(pages == 1 ? "page" : "pages")."
         }
     }
 }
@@ -27,6 +30,12 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
 }
 
 let maxDownloadBytes: Int64 = 50 * 1024 * 1024
+
+private struct AccessGrowth: Decodable {
+    let addedUsers: Int
+    let addedPages: Int
+    let confirm: String
+}
 
 /// Client for `/api/v1`. Auth is the bearer token only; cookies are never sent.
 @MainActor
@@ -118,6 +127,9 @@ final class APIClient {
             throw APIError.unauthorized
         }
         guard (200..<300).contains(status) else {
+            if status == 409, let grows = try? Self.decoder.decode(AccessGrowth.self, from: data) {
+                throw APIError.accessGrows(users: grows.addedUsers, pages: grows.addedPages, confirm: grows.confirm)
+            }
             let msg = (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
             throw APIError.server(status: status, message: msg ?? HTTPURLResponse.localizedString(forStatusCode: status))
         }
@@ -253,7 +265,9 @@ extension APIClient {
     }
 
     func trash(id: String) async throws { _ = try await send("DELETE", "/pages/\(seg(id))") }
-    func restore(id: String) async throws -> Page { try await get(Page.self, "POST", "/pages/\(seg(id))/restore") }
+    func restore(id: String, confirm: String? = nil) async throws -> Page {
+        try await get(Page.self, "POST", "/pages/\(seg(id))/restore", json: confirm.map { ["confirm": $0] })
+    }
     func setPinned(id: String, _ on: Bool) async throws { _ = try await send(on ? "PUT" : "DELETE", "/pages/\(seg(id))/pin") }
 
     func comments(id: String) async throws -> [Comment] {
@@ -300,6 +314,15 @@ extension APIClient {
     private func readNotes(json: Encodable) async throws -> Int {
         struct R: Decodable { let unread: Int }
         return try await get(R.self, "POST", "/notifications/read", json: json).unread
+    }
+
+    func snooze(_ id: Int64, _ preset: Snooze) async throws {
+        struct Body: Encodable { let id: Int64; let preset: String }
+        _ = try await send("POST", "/notifications/snooze", json: Body(id: id, preset: preset.rawValue))
+    }
+
+    func setWatch(pageId: String, _ mode: Watch) async throws {
+        _ = try await send("PUT", "/pages/\(seg(pageId))/watch", json: ["mode": mode.rawValue])
     }
 
     func registerPush(platform: String, token: String) async throws {

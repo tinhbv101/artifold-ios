@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// "Hoạt động": mentions, replies, comments and shares; a tap opens the page where it happened.
+/// Mentions, replies, comments and shares; a tap opens the page where it happened.
 struct ActivityView: View {
     let open: (PageRoute) -> Void
     @Environment(AppModel.self) private var model
@@ -8,20 +8,25 @@ struct ActivityView: View {
     @State private var feed: ActivityPage?
     private var items: [ActivityItem]? { feed?.items }
     @State private var error: String?
+    @State private var notice: String?
 
     var body: some View {
         List {
             if let error {
                 Text(error).font(.footnote).foregroundStyle(.clay).listRowBackground(Color.paper)
             }
+            if let notice {
+                Text(notice).font(.footnote).foregroundStyle(.muted).listRowBackground(Color.paper)
+            }
             ForEach(items ?? []) { item in
                 Button { tap(item) } label: { Row(item: item) }
+                    .contextMenu { menu(item) }
                     .listRowBackground(Color.paper)
             }
             if let feed, feed.hasMore, error == nil {
                 ProgressView()
                     .frame(maxWidth: .infinity)
-                    .accessibilityLabel("Đang tải thêm")
+                    .accessibilityLabel("Loading more")
                     .listRowBackground(Color.paper)
                     .task(id: feed.items.count) { await more() }
             }
@@ -29,19 +34,19 @@ struct ActivityView: View {
         .listStyle(.plain)
         .overlay {
             if items?.isEmpty == true {
-                ContentUnavailableView("Chưa có hoạt động nào.", systemImage: "bell")
+                ContentUnavailableView("No activity yet.", systemImage: "bell")
             } else if items == nil && error == nil {
                 ProgressView()
             }
         }
         .background(.paper)
         .scrollContentBackground(.hidden)
-        .navigationTitle("Hoạt động")
+        .navigationTitle("Activity")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if items?.contains(where: { !$0.read }) == true {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Đánh dấu đã đọc tất cả") {
+                    Button("Mark all as read") {
                         Task {
                             await attempt { model.unread = try await model.api.markAllRead() }
                             await reload(want: feed?.items.count ?? Self.pageSize)
@@ -52,6 +57,34 @@ struct ActivityView: View {
         }
         .refreshable { await load() }
         .task { await reload(want: feed?.items.count ?? Self.pageSize) }
+    }
+
+    @ViewBuilder private func menu(_ item: ActivityItem) -> some View {
+        ForEach(Snooze.allCases, id: \.self) { preset in
+            Button(preset.label, systemImage: "clock") { Task { await snooze(item, preset) } }
+        }
+        if !item.pageTitle.isEmpty {
+            Divider()
+            ForEach(Watch.allCases, id: \.self) { mode in
+                Button(mode.label, systemImage: mode.symbol) { Task { await watch(item, mode) } }
+            }
+        }
+    }
+
+    private func snooze(_ item: ActivityItem, _ preset: Snooze) async {
+        await attempt {
+            try await model.api.snooze(item.id, preset)
+            notice = nil
+        }
+        if error == nil { await reload(want: feed?.items.count ?? Self.pageSize) }
+    }
+
+    private func watch(_ item: ActivityItem, _ mode: Watch) async {
+        notice = nil
+        await attempt {
+            try await model.api.setWatch(pageId: item.pageId, mode)
+            notice = mode.done
+        }
     }
 
     private func tap(_ item: ActivityItem) {
@@ -99,7 +132,7 @@ private struct Row: View {
         HStack(spacing: 12) {
             let who = item.actorName.trimmingCharacters(in: .whitespaces)
             Group {
-                if let symbol = item.symbol { Image(systemName: symbol) } else { Text((who.isEmpty ? "Ai đó" : who).prefix(1).uppercased()) }
+                if let symbol = item.symbol { Image(systemName: symbol) } else { Text((who.isEmpty ? "Someone" : who).prefix(1).uppercased()) }
             }
                 .font(.subheadline.weight(.semibold))
                 .frame(width: 36, height: 36)
@@ -122,6 +155,6 @@ private struct Row: View {
         .padding(.vertical, 4)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(item.read ? item.line : "\(item.line), chưa đọc"), \(item.createdAt.formatted(.relative(presentation: .named)))")
+        .accessibilityLabel("\(item.read ? item.line : "\(item.line), unread"), \(item.createdAt.formatted(.relative(presentation: .named)))")
     }
 }

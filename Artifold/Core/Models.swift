@@ -71,6 +71,8 @@ struct Page: Codable, Hashable, Identifiable {
         case "doc": "Doc"
         case "tasks": "Tasks"
         case "form": "Form"
+        case "dashboard": "Dashboard"
+        case "db": "Database"
         default: nil
         }
     }
@@ -98,6 +100,7 @@ struct SavedView: Decodable, Hashable, Identifiable {
 
 let pageKinds: [(wire: String, label: String)] = [
     ("board", "Whiteboard"), ("sheet", "Sheet"), ("design", "Design"), ("doc", "Doc"), ("tasks", "Tasks"), ("form", "Form"),
+    ("dashboard", "Dashboard"), ("db", "Database"),
     ("plain", "Plain page"),
 ]
 
@@ -174,19 +177,30 @@ struct ExportFile {
     let data: Data
 }
 
+struct PageFrame: Equatable {
+    let url: URL
+    let version: Int
+    let kind: String?
+    let shell: Bool
+}
+
 /// `GET /pages/{id}`: the page fields plus the signed frame URL at the top level.
 struct PageDetail: Decodable {
     let page: Page
     let frameUrl: URL
     let refreshAfterMs: Int
+    let shell: Bool
 
-    private enum CodingKeys: String, CodingKey { case frameUrl, refreshAfterMs }
+    var frame: PageFrame { PageFrame(url: frameUrl, version: page.version, kind: page.kind, shell: shell) }
+
+    private enum CodingKeys: String, CodingKey { case frameUrl, refreshAfterMs, shell }
 
     init(from decoder: Decoder) throws {
         page = try Page(from: decoder)
         let c = try decoder.container(keyedBy: CodingKeys.self)
         frameUrl = try c.decode(URL.self, forKey: .frameUrl)
         refreshAfterMs = try c.decode(Int.self, forKey: .refreshAfterMs)
+        shell = try c.decodeIfPresent(Bool.self, forKey: .shell) ?? false
     }
 }
 
@@ -279,20 +293,23 @@ struct ActivityItem: Decodable, Hashable, Identifiable {
     let createdAt: Date
     let read: Bool
 
-    /// Same wording as the web activity page; task and review notices are in English.
     var line: String {
         let actor = actorName.trimmingCharacters(in: .whitespaces)
-        let who = actor.isEmpty ? "Ai đó" : actorName
         let someone = actor.isEmpty ? "Someone" : actorName
         switch kind {
         case "assign": return "\(someone) assigned you a task in \(pageTitle)"
         case "due": return "A task of yours is due soon in \(pageTitle)"
         case "review_request": return "\(someone) asked you to review \(pageTitle)"
         case "review_decision": return "\(someone) answered your review request on \(pageTitle)"
-        case "mention": return "\(who) nhắc bạn trong \(pageTitle)"
-        case "reply": return "\(who) trả lời bình luận trong \(pageTitle)"
-        case "share": return "\(who) chia sẻ \(pageTitle) với bạn"
-        default: return "\(who) bình luận trong \(pageTitle)"
+        case "suggest": return "\(someone) suggested an edit in \(pageTitle)"
+        case "version": return "\(someone) published a new version of \(pageTitle)"
+        case "audience": return "\(someone) widened access on the parent page, so more people can open \(pageTitle)"
+        case "retention": return "\(pageTitle) moves to the trash on \(ref) because it has not been edited for a long time"
+        case "automation": return "Automation: \(ref.dropFirst())" + (pageTitle.isEmpty ? "" : " \u{2014} \(pageTitle)")
+        case "mention": return "\(someone) mentioned you in \(pageTitle)"
+        case "reply": return "\(someone) replied to a comment in \(pageTitle)"
+        case "share": return "\(someone) shared \(pageTitle) with you"
+        default: return "\(someone) commented in \(pageTitle)"
         }
     }
 
@@ -302,7 +319,52 @@ struct ActivityItem: Decodable, Hashable, Identifiable {
         case "due": "calendar.badge.clock"
         case "review_request": "checkmark.bubble"
         case "review_decision": "checkmark.seal"
+        case "suggest": "square.and.pencil"
+        case "version": "square.and.arrow.up"
+        case "audience": "person.badge.plus"
+        case "retention": "trash"
+        case "automation": "bolt"
         default: nil
+        }
+    }
+}
+
+enum Snooze: String, CaseIterable {
+    case hour = "1h", tomorrow, nextWeek = "next_week"
+
+    var label: String {
+        switch self {
+        case .hour: "Snooze for 1 hour"
+        case .tomorrow: "Snooze until tomorrow morning"
+        case .nextWeek: "Snooze until Monday morning"
+        }
+    }
+}
+
+enum Watch: String, CaseIterable {
+    case follow = "watch", mute, normal = "default"
+
+    var label: String {
+        switch self {
+        case .follow: "Follow this page"
+        case .mute: "Mute this page"
+        case .normal: "Default notifications"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .follow: "bell.badge"
+        case .mute: "bell.slash"
+        case .normal: "bell"
+        }
+    }
+
+    var done: String {
+        switch self {
+        case .follow: "You now follow this page."
+        case .mute: "This page is muted."
+        case .normal: "This page is back to default notifications."
         }
     }
 }
