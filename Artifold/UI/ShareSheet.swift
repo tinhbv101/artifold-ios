@@ -10,6 +10,7 @@ struct ShareSheet: View {
     @State private var suggestions: [String] = []
     @State private var error: String?
     @State private var copied = false
+    @State private var asked: ConfirmQuestion?
 
     // The server lets only the owner read or change sharing.
     private var canShare: Bool { page.role == .owner && page.deletedAt == nil }
@@ -69,7 +70,7 @@ struct ShareSheet: View {
                     }
                     Section {
                         Toggle("Public link", isOn: Binding(get: { sharing.publicUrl != nil }, set: { on in
-                            act { _ = try await model.api.setPublicLink(id: page.id, on) }
+                            publicLink(on)
                         }))
                         .disabled(!isOwner)
                         if let url = sharing.publicUrl {
@@ -103,11 +104,23 @@ struct ShareSheet: View {
             .navigationTitle("Share")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .confirm("Show data to anyone with the link?", action: "Continue", $asked) { publicLink(true, confirm: $0.confirm) }
             .task { if canShare { await load() } }
             .task(id: email) {
                 guard canShare, email.count >= 2 else { suggestions = []; return }
                 try? await Task.sleep(for: .milliseconds(250))
                 suggestions = (try? await model.api.emails(query: email)) ?? []
+            }
+        }
+    }
+
+    private func publicLink(_ on: Bool, confirm: String? = nil) {
+        act {
+            do {
+                _ = try await model.api.setPublicLink(id: page.id, on, confirm: confirm)
+            } catch let e as APIError {
+                guard let q = ConfirmQuestion(e, pageId: page.id) else { throw e }
+                asked = q
             }
         }
     }

@@ -89,6 +89,11 @@ struct ActivityView: View {
 
     private func tap(_ item: ActivityItem) {
         open(PageRoute(id: item.pageId, fragment: refFragment(item.ref)))
+        guard item.pageId.isEmpty else { return }
+        Task {
+            await attempt { model.unread = try await model.api.markRead(ids: [item.id]) }
+            if error == nil { await reload(want: feed?.items.count ?? Self.pageSize) }
+        }
     }
 
     private func load() async {

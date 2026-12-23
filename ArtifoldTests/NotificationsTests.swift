@@ -241,7 +241,8 @@ final class NotificationsTests: XCTestCase {
         XCTAssertEqual(pushRoute(["page_id": "p1", "ref": "c9"]), PageRoute(id: "p1", fragment: "comments"))
         XCTAssertEqual(pushRoute(["page_id": "p1", "ref": ""]), PageRoute(id: "p1"))
         XCTAssertEqual(pushRoute(["page_id": "p1"]), PageRoute(id: "p1"))
-        XCTAssertNil(pushRoute(["page_id": ""]))
+        XCTAssertEqual(pushRoute(["page_id": "", "kind": "passkey", "ref": "Laptop"]), PageRoute(id: ""))
+        XCTAssertNil(pushRoute(["ref": "c9"]))
         XCTAssertNil(pushRoute(["aps": [:]]))
     }
 

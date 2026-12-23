@@ -2,6 +2,7 @@ import SwiftUI
 
 struct PagesView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openURL) private var openURL
     @State private var filter = PageFilter()
     @State private var query = ""
     @State private var pages: [Page] = []
@@ -12,7 +13,7 @@ struct PagesView: View {
     @State private var showNew = false
     @State private var showSettings = false
     @State private var path: [Route] = []
-    @State private var asked: RestoreQuestion?
+    @State private var asked: ConfirmQuestion?
 
     enum Route: Hashable { case page(PageRoute), activity }
 
@@ -84,13 +85,13 @@ struct PagesView: View {
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case let .page(p): PageView(id: p.id, fragment: p.fragment, onChange: { Task { await load() } })
-                case .activity: ActivityView { path.append(.page($0)) }
+                case .activity: ActivityView { follow($0) }
                 }
             }
             .onChange(of: model.pendingPage, initial: true) { _, link in
                 guard let link else { return }
                 model.pendingPage = nil
-                path.append(.page(link))
+                follow(link)
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -126,8 +127,12 @@ struct PagesView: View {
                 }
             }
             .sheet(isPresented: $showSettings) { SettingsView() }
-            .confirmRestore($asked) { q in restore(q.pageId, confirm: q.confirm) }
+            .confirm("Restore this page?", action: "Restore", $asked) { q in restore(q.pageId, confirm: q.confirm) }
         }
+    }
+
+    private func follow(_ route: PageRoute) {
+        if route.id.isEmpty { openURL(model.api.securityURL) } else { path.append(.page(route)) }
     }
 
     private var emptyHint: String {
@@ -162,7 +167,7 @@ struct PagesView: View {
             do {
                 _ = try await model.api.restore(id: id, confirm: confirm)
             } catch let e as APIError {
-                guard let q = RestoreQuestion(e, pageId: id) else { throw e }
+                guard let q = ConfirmQuestion(e, pageId: id) else { throw e }
                 asked = q
             }
         }
@@ -202,25 +207,27 @@ struct PagesView: View {
     }
 }
 
-struct RestoreQuestion {
+struct ConfirmQuestion {
     let pageId: String
     let message: String
     let confirm: String
 
     init?(_ error: APIError, pageId: String) {
-        guard case let .accessGrows(_, _, confirm) = error else { return nil }
+        switch error {
+        case let .accessGrows(_, _, confirm), let .needsConfirm(_, confirm): self.confirm = confirm
+        default: return nil
+        }
         self.pageId = pageId
-        self.confirm = confirm
         message = error.localizedDescription
     }
 }
 
 extension View {
-    func confirmRestore(_ asked: Binding<RestoreQuestion?>, restore: @escaping (RestoreQuestion) -> Void) -> some View {
-        alert("Restore this page?", isPresented: Binding(get: { asked.wrappedValue != nil }, set: { if !$0 { asked.wrappedValue = nil } }),
+    func confirm(_ title: String, action: String, _ asked: Binding<ConfirmQuestion?>, then: @escaping (ConfirmQuestion) -> Void) -> some View {
+        alert(title, isPresented: Binding(get: { asked.wrappedValue != nil }, set: { if !$0 { asked.wrappedValue = nil } }),
               presenting: asked.wrappedValue) { q in
             Button("Cancel", role: .cancel) {}
-            Button("Restore") { restore(q) }
+            Button(action) { then(q) }
         } message: { Text($0.message) }
     }
 }

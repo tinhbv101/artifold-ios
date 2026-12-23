@@ -5,12 +5,13 @@ enum APIError: Error, Equatable, LocalizedError {
     case server(status: Int, message: String)
     case tooLarge
     case accessGrows(users: Int, pages: Int, confirm: String)
+    case needsConfirm(message: String, confirm: String)
 
     var errorDescription: String? {
         switch self {
         case .unauthorized: "Your session has ended. Please sign in again."
         case .tooLarge: "The file is larger than 50 MB."
-        case let .server(_, message): message
+        case let .server(_, message), let .needsConfirm(message, _): message
         case let .accessGrows(users, pages, _):
             "Restoring gives \(users) \(users == 1 ? "person" : "people") new or higher access, on \(pages) \(pages == 1 ? "page" : "pages")."
         }
@@ -37,6 +38,11 @@ private struct AccessGrowth: Decodable {
     let confirm: String
 }
 
+private struct Unconfirmed: Decodable {
+    let error: String
+    let confirm: String
+}
+
 /// Client for `/api/v1`. Auth is the bearer token only; cookies are never sent.
 @MainActor
 final class APIClient {
@@ -46,6 +52,7 @@ final class APIClient {
     private let redirects: RedirectGuard
     /// Called after any 401 has cleared the stored token.
     var onUnauthorized: () -> Void = {}
+    var securityURL: URL { baseURL.appendingPathComponent("settings/passkeys") }
 
     init(baseURL: URL, tokens: TokenStore, session: URLSession? = nil) {
         self.baseURL = baseURL
@@ -129,6 +136,9 @@ final class APIClient {
         guard (200..<300).contains(status) else {
             if status == 409, let grows = try? Self.decoder.decode(AccessGrowth.self, from: data) {
                 throw APIError.accessGrows(users: grows.addedUsers, pages: grows.addedPages, confirm: grows.confirm)
+            }
+            if status == 409, let asked = try? Self.decoder.decode(Unconfirmed.self, from: data) {
+                throw APIError.needsConfirm(message: asked.error, confirm: asked.confirm)
             }
             let msg = (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
             throw APIError.server(status: status, message: msg ?? HTTPURLResponse.localizedString(forStatusCode: status))
@@ -290,10 +300,10 @@ extension APIClient {
         _ = try await send("PUT", "/pages/\(seg(id))/team-access", json: ["role": role])
     }
 
-    func setPublicLink(id: String, _ on: Bool) async throws -> URL? {
+    func setPublicLink(id: String, _ on: Bool, confirm: String? = nil) async throws -> URL? {
         struct R: Decodable { let publicUrl: URL }
         guard on else { _ = try await send("DELETE", "/pages/\(seg(id))/public-link"); return nil }
-        return try await get(R.self, "PUT", "/pages/\(seg(id))/public-link").publicUrl
+        return try await get(R.self, "PUT", "/pages/\(seg(id))/public-link", json: confirm.map { ["confirm": $0] }).publicUrl
     }
 
     func emails(query: String) async throws -> [String] {

@@ -203,6 +203,7 @@ private func canonical(_ record: [String: Any]?, without ignored: Set<String>) -
 }
 
 private func alreadyIn(_ record: [String: Any]?, coll: String, _ ops: [[String: Any]]) -> Bool {
+    if ops.contains(where: { $0["op_id"] != nil }) { return false }
     var after = record
     for op in ops {
         switch op["op"] as? String {

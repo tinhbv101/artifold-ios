@@ -418,11 +418,11 @@ func withFragment(_ url: URL, _ fragment: String?) -> URL {
 
 /// The page a tapped APNs payload points at; `page_id` and `ref` sit at the top level.
 func pushRoute(_ info: [AnyHashable: Any]) -> PageRoute? {
-    guard let id = info["page_id"] as? String, !id.isEmpty else { return nil }
+    guard let id = info["page_id"] as? String else { return nil }
     return PageRoute(id: id, fragment: refFragment(info["ref"] as? String))
 }
 
-/// A page to open, with the fragment a notification asked for.
+/// A page to open, with the fragment a notification asked for. An empty id is a note about the account.
 struct PageRoute: Hashable {
     let id: String
     var fragment: String? = nil

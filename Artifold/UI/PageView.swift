@@ -23,7 +23,7 @@ struct PageView: View {
     @State private var commentsAsked = false
     @State private var offlineCopy: OfflineEntry?
     @State private var sync: PageSync
-    @State private var asked: RestoreQuestion?
+    @State private var asked: ConfirmQuestion?
 
     init(id: String, fragment: String? = nil, onChange: @escaping () -> Void = {}) {
         self.id = id
@@ -115,7 +115,7 @@ struct PageView: View {
                 }
             }
         }
-        .confirmRestore($asked) { restore(confirm: $0.confirm) }
+        .confirm("Restore this page?", action: "Restore", $asked) { restore(confirm: $0.confirm) }
         .alert("Rename page", isPresented: $renaming) {
             TextField("Title", text: $newTitle)
             Button("Cancel", role: .cancel) {}
@@ -210,7 +210,7 @@ struct PageView: View {
                 onChange()
                 await load()
             } catch let e as APIError {
-                guard let q = RestoreQuestion(e, pageId: id) else { throw e }
+                guard let q = ConfirmQuestion(e, pageId: id) else { throw e }
                 asked = q
             }
         }

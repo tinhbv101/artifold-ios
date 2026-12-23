@@ -296,6 +296,35 @@ final class OfflineEditsTests: XCTestCase {
         XCTAssertEqual(heldAfter(#"{"a":true}"#, [#"{"op":"set","coll":"blocks","id":"r","data":{"a":1}}"#]), 1)
     }
 
+    func testEditsWithAnOpIdAreNeverJudgedByContent() {
+        let set = #"{"op":"set","coll":"blocks","id":"r","data":{"a":1},"op_id":"t.1.x"}"#
+        let patch = #"{"op":"patch","coll":"blocks","id":"r","fields":{"a":1}}"#
+        XCTAssertEqual(heldAfter(#"{"a":1}"#, [set]), 1)
+        XCTAssertEqual(heldAfter(#"{"a":1}"#, [set, patch]), 2)
+    }
+
+    func testSplitAndJoinAreStoredAndResentInOrderUnchanged() throws {
+        let raw = [
+            #"{"op":"patch","coll":"blocks","id":"a","fields":{"text":"one two"},"base":{"text":null},"op_id":"t.1.x","seen":7}"#,
+            #"{"op":"split","coll":"blocks","id":"a","to":"b","offset":3,"data":{"at":1.5},"base":{"text":"one two"},"op_id":"t.2.x","seen":7}"#,
+            #"{"op":"join","coll":"blocks","id":"b","to":"a","base":{"text":" two"},"op_id":"t.3.x","seen":7}"#,
+        ]
+        let sent = try JSONSerialization.jsonObject(with: Data("[\(raw.joined(separator: ","))]".utf8)) as? NSArray
+        let made = PendingOps(json: Data("[\(raw.joined(separator: ","))]".utf8))!
+        let e = edits(.empty)
+        _ = e.step(status(live: true, edit: true))
+        XCTAssertEqual(e.step(parseSyncStatus(#"{"known":true,"live":false,"edit":true,"ops":[\#(raw.joined(separator: ","))]}"#)), .save(made))
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = PendingOpsStore(dir: dir)
+        XCTAssertTrue(store.save("p1", e.toStore()))
+        guard case let .replay(again) = OfflineEdits(frame: frame, all: store.load("p1")).step(status(live: true, edit: true)) else {
+            return XCTFail("expected a replay")
+        }
+        XCTAssertEqual(again.array as NSArray, sent)
+        XCTAssertTrue(replayScript(again, url: url).contains("c.send(\(String(decoding: made.json, as: UTF8.self)))"))
+    }
+
     func testAuthorAndTimeTheServerSetsOnCommentsDoNotCount() {
         let set = #"{"op":"set","coll":"comments","id":"r","data":{"text":"hi","by":"","uid":0,"at":5}}"#
         XCTAssertEqual(heldAfter(#"{"text":"hi","by":"Ann","uid":7,"at":9}"#, [set], coll: "comments"), 0)

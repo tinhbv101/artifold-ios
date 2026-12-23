@@ -89,6 +89,38 @@ final class APIClientTests: XCTestCase {
         }
     }
 
+    func testPublicDataAsksWithTheServersTextThenResendsWithItsValue() async throws {
+        let question = #"{"error":"Anyone would see “Budget”.","confirm":"h4sh"}"#
+        let asked = APIError.needsConfirm(message: "Anyone would see “Budget”.", confirm: "h4sh")
+        stub(409, question)
+        do {
+            _ = try await api.setPublicLink(id: "p1", true)
+            XCTFail("expected a question")
+        } catch let e as APIError {
+            XCTAssertEqual(e, asked)
+            XCTAssertEqual(ConfirmQuestion(e, pageId: "p1")?.message, "Anyone would see “Budget”.")
+            XCTAssertEqual(ConfirmQuestion(e, pageId: "p1")?.confirm, "h4sh")
+        }
+        XCTAssertTrue(StubURLProtocol.body(of: seen[0]).isEmpty)
+        do {
+            _ = try await api.restore(id: "p1")
+            XCTFail("expected a question")
+        } catch let e as APIError {
+            XCTAssertEqual(e, asked)
+        }
+        stub(200, #"{"public_url":"https://app.example.test/p/x"}"#)
+        let url = try await api.setPublicLink(id: "p1", true, confirm: "h4sh")
+        XCTAssertEqual(url?.absoluteString, "https://app.example.test/p/x")
+        let again = try XCTUnwrap(seen.last)
+        XCTAssertEqual(again.httpMethod, "PUT")
+        XCTAssertEqual(again.url?.path, "/api/v1/pages/p1/public-link")
+        XCTAssertEqual(String(decoding: StubURLProtocol.body(of: again), as: UTF8.self), #"{"confirm":"h4sh"}"#)
+    }
+
+    func testSecuritySettingsAreOnTheServer() {
+        XCTAssertEqual(api.securityURL, api.baseURL.appendingPathComponent("settings/passkeys"))
+    }
+
     func testPageDetailDecodesFlattenedFrameURL() async throws {
         stub(200, """
         {"id":"p1","title":"T","version":2,"owner":{"email":"a@x.io","name":"An"},"role":"editor",
