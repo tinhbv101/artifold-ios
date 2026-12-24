@@ -49,15 +49,14 @@ struct ArtifoldApp: App {
     private var model: AppModel { delegate.model }
 
     init() {
-        // Serif (New York) navigation titles, as in the web's Paper look.
-        func serif(_ style: UIFont.TextStyle) -> UIFont {
-            let d = UIFont.preferredFont(forTextStyle: style).fontDescriptor.withDesign(.serif)!
+        func semibold(_ style: UIFont.TextStyle) -> UIFont {
+            let d = UIFont.preferredFont(forTextStyle: style).fontDescriptor
                 .addingAttributes([.traits: [UIFontDescriptor.TraitKey.weight: UIFont.Weight.semibold]])
             return UIFont(descriptor: d, size: 0)
         }
         let ink = UIColor(resource: .ink)
-        UINavigationBar.appearance().largeTitleTextAttributes = [.font: serif(.largeTitle), .foregroundColor: ink]
-        UINavigationBar.appearance().titleTextAttributes = [.font: serif(.headline), .foregroundColor: ink]
+        UINavigationBar.appearance().largeTitleTextAttributes = [.font: semibold(.largeTitle), .foregroundColor: ink]
+        UINavigationBar.appearance().titleTextAttributes = [.font: semibold(.headline), .foregroundColor: ink]
     }
 
     var body: some Scene {

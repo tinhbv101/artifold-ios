@@ -25,7 +25,7 @@ struct VersionsSheet: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack {
-                                Text("Version \(v.version)").font(.system(.body, design: .serif)).foregroundStyle(.ink)
+                                Text("Version \(v.version)").font(.body).foregroundStyle(.ink)
                                 if v.version == page.version {
                                     Text("Current").font(.caption2.weight(.semibold)).padding(.horizontal, 6).padding(.vertical, 2)
                                         .background(.claysoft, in: Capsule()).foregroundStyle(.clay)

@@ -261,7 +261,7 @@ struct PageCard: View {
                 }
             VStack(alignment: .leading, spacing: 4) {
                 Text(page.title)
-                    .font(.system(.headline, design: .serif))
+                    .font(.headline)
                     .foregroundStyle(.ink)
                     // Reserve two lines so every card in a grid row has the same height.
                     .lineLimit(2, reservesSpace: true)

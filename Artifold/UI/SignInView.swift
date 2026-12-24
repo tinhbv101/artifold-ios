@@ -15,7 +15,7 @@ struct SignInView: View {
                 .frame(width: 96, height: 96)
                 .accessibilityHidden(true)
             Text("Artifold")
-                .font(.system(size: 40, weight: .semibold, design: .serif))
+                .font(.system(size: 40, weight: .semibold))
                 .foregroundStyle(.ink)
             Text("Pages your team publishes from Claude, in your pocket.")
                 .font(.callout)
